@@ -1,0 +1,33 @@
+version: "3.8"
+
+services:
+  keeper:
+    build:
+      context: ../keeper
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      - SEPOLIA_RPC_URL=${SEPOLIA_RPC_URL}
+      - SEPOLIA_WS_URL=${SEPOLIA_WS_URL}
+      - PRIVATE_KEY=${PRIVATE_KEY}
+      - SQLITE_PATH=/data/keeper.sqlite
+      - CONFIG_PATH=/app/config/config.json
+    volumes:
+      - keeper-data:/data
+      - ../contracts/deploy/contracts.json:/app/config/contracts.json:ro
+    restart: always
+
+  ui:
+    build:
+      context: ../ui
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - REACT_APP_KEEPER_API_URL=http://keeper:8080
+    depends_on:
+      - keeper
+
+volumes:
+  keeper-data:
