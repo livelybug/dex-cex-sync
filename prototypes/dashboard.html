@@ -1,0 +1,1212 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DEX Dashboard — Sepolia</title>
+<style>
+/* ── Design Tokens: Tech/Utility Dark ── */
+:root {
+  --bg:        oklch(12% 0.015 240);
+  --surface:   oklch(16% 0.015 240);
+  --surface2:  oklch(19% 0.015 240);
+  --fg:        oklch(92% 0.005 240);
+  --muted:     oklch(60% 0.015 240);
+  --dim:       oklch(40% 0.015 240);
+  --border:    oklch(25% 0.012 240);
+  --accent:    oklch(58% 0.16 145);
+  --accent2:   oklch(48% 0.14 145);
+  --green:     oklch(65% 0.18 145);
+  --red:       oklch(55% 0.22 25);
+  --orange:    oklch(68% 0.16 65);
+  --blue:      oklch(62% 0.14 250);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+}
+
+/* ── Reset ── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { font-size: 14px; }
+body {
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--fg);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── Navigation ── */
+nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  height: 52px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+}
+.nav-brand {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.nav-links { display: flex; gap: 4px; }
+.nav-link {
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 150ms, color 150ms;
+  border: none;
+  background: none;
+  font-family: inherit;
+}
+.nav-link:hover { color: var(--fg); background: var(--surface2); }
+.nav-link.active { color: var(--fg); background: var(--surface2); }
+
+.nav-wallet {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wallet-connected {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wallet-addr {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+  padding: 4px 10px;
+  background: var(--surface2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+.wallet-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+}
+
+/* ── Page Container ── */
+.page { display: none; padding: 24px; max-width: 1400px; margin: 0 auto; }
+.page.active { display: block; }
+
+/* ── Dashboard ── */
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+.chart-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+}
+.chart-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+.chart-pair {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+}
+.chart-version {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--dim);
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+}
+.chart-price {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.chart-price.up { color: var(--green); }
+.chart-price.down { color: var(--red); }
+.chart-change {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.chart-change.up { color: var(--green); }
+.chart-change.down { color: var(--red); }
+.chart-svg { width: 100%; height: 160px; display: block; }
+.chart-meta {
+  display: flex;
+  gap: 16px;
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--dim);
+}
+
+/* Keeper Summary */
+.keeper-summary-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+}
+.ks-rows { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.ks-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ks-row span:last-child {
+  font-family: var(--font-mono);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Swap Page ── */
+.swap-layout {
+  display: flex;
+  gap: 24px;
+  align-items: flex-start;
+}
+.swap-panel {
+  flex: 0 0 420px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+}
+.swap-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mode-tabs {
+  display: flex;
+  background: var(--surface2);
+  border-radius: var(--radius-sm);
+  padding: 3px;
+  margin-bottom: 20px;
+}
+.mode-tab {
+  flex: 1;
+  padding: 8px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  border: none;
+  background: none;
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 150ms, color 150ms;
+}
+.mode-tab.active { background: var(--surface); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
+
+.swap-direction {
+  display: flex;
+  background: var(--surface2);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  margin-bottom: 16px;
+}
+.dir-tab {
+  flex: 1;
+  padding: 8px;
+  text-align: center;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  border: none;
+  background: none;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.dir-tab.active { background: var(--surface); color: var(--fg); }
+
+.swap-input-group { margin-bottom: 12px; }
+.swap-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--dim);
+  margin-bottom: 6px;
+}
+.swap-input {
+  width: 100%;
+  padding: 14px 16px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 500;
+  outline: none;
+  transition: border-color 150ms;
+  font-variant-numeric: tabular-nums;
+}
+.swap-input:focus { border-color: var(--accent); }
+
+.swap-arrow {
+  display: flex;
+  justify-content: center;
+  margin: -4px 0;
+  position: relative;
+  z-index: 2;
+}
+.swap-arrow-btn {
+  width: 32px; height: 32px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  transition: all 150ms;
+}
+.swap-arrow-btn:hover { border-color: var(--accent); color: var(--fg); }
+
+.swap-details {
+  margin: 16px 0;
+  padding: 12px;
+  background: var(--surface2);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.swap-detail-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 0;
+  color: var(--muted);
+}
+.swap-detail-row span:last-child {
+  font-family: var(--font-mono);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-primary {
+  width: 100%;
+  padding: 14px;
+  background: var(--accent);
+  color: #000;
+  border: none;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 150ms;
+}
+.btn-primary:hover { background: var(--accent2); }
+.btn-danger {
+  width: 100%;
+  padding: 14px;
+  background: var(--red);
+  color: #fff;
+  border: none;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+/* Flash mode */
+.flash-current {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+  margin-top: 4px;
+}
+
+.flash-results {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  margin: 16px 0;
+}
+.flash-result-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.flash-result-row span:last-child {
+  font-family: var(--font-mono);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.flash-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 8px 0;
+}
+
+/* Swap Info Cards */
+.info-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+}
+.info-card h3 {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 12px;
+}
+.info-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 0;
+  font-size: 12px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.info-row:last-child { border-bottom: none; }
+.info-row span:last-child {
+  font-family: var(--font-mono);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Portfolio ── */
+.portfolio-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.position-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 20px;
+}
+.pos-token {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.pos-balance {
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 4px;
+}
+.pos-usd {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.pos-change {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  margin-top: 8px;
+}
+.pos-change.up { color: var(--green); }
+.pos-change.down { color: var(--red); }
+
+/* Table */
+.table-container {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.table-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.table-header h3 {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.table-header span {
+  font-size: 11px;
+  color: var(--dim);
+  font-family: var(--font-mono);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th {
+  text-align: start;
+  padding: 10px 20px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface2);
+}
+td {
+  padding: 10px 20px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+td.mono-muted { color: var(--muted); }
+td.dir-buy { color: var(--green); }
+td.dir-sell { color: var(--red); }
+.tx-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 11px;
+}
+.tx-link:hover { text-decoration: underline; }
+
+/* ── Keeper Page ── */
+.keeper-banner {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 24px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  margin-bottom: 24px;
+}
+.kb-dot {
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 12px var(--green);
+  animation: pulse 2s infinite;
+  flex-shrink: 0;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.kb-text { flex: 1; }
+.kb-title { font-size: 14px; font-weight: 600; }
+.kb-subtitle {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.kb-pairs {
+  display: flex;
+  gap: 8px;
+}
+.kb-pair-tag {
+  padding: 3px 10px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.deviation-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.dev-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 20px;
+}
+.dev-pair {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 16px;
+}
+.dev-version {
+  font-size: 10px;
+  color: var(--dim);
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  margin-inline-start: 6px;
+}
+.dev-rows { display: flex; flex-direction: column; gap: 8px; }
+.dev-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+.dev-row span:last-child {
+  font-family: var(--font-mono);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.dev-deviation {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dev-deviation.ok { color: var(--green); }
+.dev-deviation.warn { color: var(--orange); }
+.dev-deviation.crit { color: var(--red); }
+
+.status-pill {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 10px;
+  font-size: 10px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+.status-pill.in-range { background: oklch(30% 0.06 145 / 0.3); color: var(--green); }
+.status-pill.warning { background: oklch(30% 0.06 65 / 0.3); color: var(--orange); }
+
+.section-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.section-subtitle {
+  font-size: 12px;
+  color: var(--dim);
+  margin-bottom: 20px;
+}
+
+.wallet-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 16px;
+}
+
+.info-banner {
+  padding: 12px 16px;
+  background: oklch(25% 0.04 250 / 0.3);
+  border: 1px solid oklch(40% 0.06 250 / 0.4);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--blue);
+  margin-bottom: 20px;
+  font-family: var(--font-mono);
+}
+</style>
+</head>
+<body>
+
+<!-- ── Navigation ── -->
+<nav>
+  <div class="nav-brand">DEX · Sepolia</div>
+  <div class="nav-links">
+    <button class="nav-link active" data-page="dashboard">Dashboard</button>
+    <button class="nav-link" data-page="swap">Swap</button>
+    <button class="nav-link" data-page="portfolio">Portfolio</button>
+    <button class="nav-link" data-page="keeper">Keeper</button>
+  </div>
+  <div class="nav-wallet">
+    <div class="wallet-connected">
+      <div class="wallet-dot"></div>
+      <div class="wallet-addr">0x8F3a...b2D1</div>
+    </div>
+  </div>
+</nav>
+
+<!-- ═══════════════════════ DASHBOARD ═══════════════════════ -->
+<main>
+<section class="page active" id="page-dashboard">
+  <div class="section-title">Market Overview</div>
+  <div class="section-subtitle">Real-time prices aggregated from on-chain Swap events</div>
+
+  <div class="dash-grid">
+    <div class="chart-card">
+      <div class="chart-header">
+        <div>
+          <div class="chart-pair">BTC-Beta / USDT-Beta <span class="chart-version">V2</span></div>
+          <div class="chart-price up" style="margin-top:4px;">102,347.52</div>
+          <div class="chart-change up">+0.34%</div>
+        </div>
+      </div>
+      <svg class="chart-svg" id="chart-v2-btc" viewBox="0 0 400 160"></svg>
+      <div class="chart-meta">
+        <span>Vol 1.2M</span><span>TVL $4.8M</span><span>Trades 342</span>
+      </div>
+    </div>
+
+    <div class="chart-card">
+      <div class="chart-header">
+        <div>
+          <div class="chart-pair">BTC-Beta / USDT-Beta <span class="chart-version">V3</span></div>
+          <div class="chart-price up" style="margin-top:4px;">102,289.14</div>
+          <div class="chart-change up">+0.28%</div>
+        </div>
+      </div>
+      <svg class="chart-svg" id="chart-v3-btc" viewBox="0 0 400 160"></svg>
+      <div class="chart-meta">
+        <span>Fee 0.30%</span><span>TVL $3.2M</span><span>Range ±20%</span>
+      </div>
+    </div>
+
+    <div class="chart-card">
+      <div class="chart-header">
+        <div>
+          <div class="chart-pair">BTC-Beta / USDT-Beta <span class="chart-version">V4</span></div>
+          <div class="chart-price down" style="margin-top:4px;">102,410.88</div>
+          <div class="chart-change down">−0.12%</div>
+        </div>
+      </div>
+      <svg class="chart-svg" id="chart-v4-btc" viewBox="0 0 400 160"></svg>
+      <div class="chart-meta">
+        <span>Hook None</span><span>TVL $2.8M</span><span>Trades 187</span>
+      </div>
+    </div>
+
+    <div class="chart-card">
+      <div class="chart-header">
+        <div>
+          <div class="chart-pair">ETH-Beta / USDT-Beta <span class="chart-version">V4</span></div>
+          <div class="chart-price up" style="margin-top:4px;">3,247.81</div>
+          <div class="chart-change up">+0.51%</div>
+        </div>
+      </div>
+      <svg class="chart-svg" id="chart-v4-eth" viewBox="0 0 400 160"></svg>
+      <div class="chart-meta">
+        <span>Hook None</span><span>TVL $2.1M</span><span>Trades 256</span>
+      </div>
+    </div>
+
+    <div class="chart-card">
+      <div class="chart-header">
+        <div>
+          <div class="chart-pair">ETH-Beta / BTC-Beta <span class="chart-version">V4</span></div>
+          <div class="chart-price down" style="margin-top:4px;">0.03174</div>
+          <div class="chart-change down">−0.08%</div>
+        </div>
+      </div>
+      <svg class="chart-svg" id="chart-v4-ethbtc" viewBox="0 0 400 160"></svg>
+      <div class="chart-meta">
+        <span>Derived</span><span>TVL $0.6M</span><span>Trades 94</span>
+      </div>
+    </div>
+
+    <div class="keeper-summary-card">
+      <div class="chart-header">
+        <div>
+          <div class="chart-pair">Keeper Status</div>
+        </div>
+        <span class="status-pill in-range">ONLINE</span>
+      </div>
+      <div class="ks-rows">
+        <div class="ks-row"><span>Last heartbeat</span><span>2s ago</span></div>
+        <div class="ks-row"><span>Binance BTC/USDT</span><span>102,350.00</span></div>
+        <div class="ks-row"><span>Binance ETH/USDT</span><span>3,243.50</span></div>
+        <div class="ks-row"><span>Max deviation</span><span style="color:var(--green);">0.38% (V3 BTC)</span></div>
+        <div class="ks-row"><span>Corrections today</span><span>3</span></div>
+        <div class="ks-row"><span>Gas spent</span><span>0.042 ETH</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ SWAP ═══════════════════════ -->
+<section class="page" id="page-swap">
+  <div class="section-title">Swap</div>
+  <div class="section-subtitle">BTC-Beta / USDT-Beta on Uniswap V2</div>
+
+  <div class="swap-layout">
+    <div class="swap-panel">
+      <div class="mode-tabs">
+        <button class="mode-tab active" data-mode="normal">Normal Swap</button>
+        <button class="mode-tab" data-mode="flash">Flash Manipulation</button>
+      </div>
+
+      <div id="swap-normal">
+        <div class="swap-direction">
+          <button class="dir-tab active" data-dir="sell-btc">Sell BTC-Beta</button>
+          <button class="dir-tab" data-dir="sell-usdt">Sell USDT-Beta</button>
+        </div>
+
+        <div class="swap-input-group">
+          <div class="swap-label"><span>You pay</span><span>Balance: 1,000.00 BTC</span></div>
+          <input class="swap-input" type="text" value="0.50" placeholder="0.00">
+        </div>
+
+        <div class="swap-arrow">
+          <button class="swap-arrow-btn">&#8595;</button>
+        </div>
+
+        <div class="swap-input-group">
+          <div class="swap-label"><span>You receive</span><span>Balance: 52,000,000.00 USDT</span></div>
+          <input class="swap-input" type="text" value="51,173.76" placeholder="0.00" style="color:var(--dim);">
+        </div>
+
+        <div class="swap-details">
+          <div class="swap-detail-row"><span>Pool price</span><span>1 BTC = 102,347.52 USDT</span></div>
+          <div class="swap-detail-row"><span>Slippage tolerance</span><span>0.50%</span></div>
+          <div class="swap-detail-row"><span>Price impact</span><span>0.02%</span></div>
+          <div class="swap-detail-row"><span>Estimated gas</span><span>0.0021 ETH</span></div>
+        </div>
+
+        <button class="btn-primary">Execute Swap</button>
+      </div>
+
+      <div id="swap-flash" style="display:none;">
+        <div class="info-banner">
+          High-slippage mode: pushes the V2 pool price to your target
+        </div>
+
+        <div class="swap-input-group">
+          <div class="swap-label"><span>Target price (USDT per BTC)</span></div>
+          <input class="swap-input" type="text" value="95,000.00" style="font-size:24px;">
+          <div class="flash-current">Current pool price: 102,347.52 USDT</div>
+        </div>
+
+        <div class="flash-results">
+          <div style="font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:10px;">Calculated Result</div>
+          <div class="flash-result-row"><span>Direction</span><span style="color:var(--red);">Buy BTC (push price down)</span></div>
+          <div class="flash-result-row"><span>Required swap</span><span>12.45 BTC-Beta</span></div>
+          <div class="flash-result-row"><span>You receive</span><span>~1,182,500 USDT-Beta</span></div>
+          <div class="flash-divider"></div>
+          <div class="flash-result-row"><span>Expected slippage</span><span style="color:var(--orange);">7.18%</span></div>
+          <div class="flash-result-row"><span>Estimated gas</span><span>0.0038 ETH</span></div>
+          <div class="flash-result-row"><span>Total cost</span><span>~$6,820 equiv.</span></div>
+        </div>
+
+        <button class="btn-danger">Execute Manipulation</button>
+      </div>
+    </div>
+
+    <div class="swap-info">
+      <div class="info-card">
+        <h3>Pool Info — V2 BTC/USDT</h3>
+        <div class="info-row"><span>Reserve BTC-Beta</span><span>46.82</span></div>
+        <div class="info-row"><span>Reserve USDT-Beta</span><span>4,791,248.00</span></div>
+        <div class="info-row"><span>LP tokens burned</span><span>0x0000...dEaD</span></div>
+        <div class="info-row"><span>24h Volume</span><span>$1,247,320</span></div>
+        <div class="info-row"><span>24h Trades</span><span>342</span></div>
+      </div>
+      <div class="info-card">
+        <h3>Recent Swaps</h3>
+        <div class="info-row"><span>12.4s ago</span><span style="color:var(--green);">Buy 0.12 BTC</span><span>$12,282</span></div>
+        <div class="info-row"><span>24.1s ago</span><span style="color:var(--red);">Sell 0.05 BTC</span><span>$5,118</span></div>
+        <div class="info-row"><span>36.8s ago</span><span style="color:var(--green);">Buy 0.31 BTC</span><span>$31,728</span></div>
+        <div class="info-row"><span>48.2s ago</span><span style="color:var(--red);">Sell 0.18 BTC</span><span>$18,423</span></div>
+        <div class="info-row"><span>60.5s ago</span><span style="color:var(--green);">Buy 0.08 BTC</span><span>$8,188</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ PORTFOLIO ═══════════════════════ -->
+<section class="page" id="page-portfolio">
+  <div class="wallet-badge">
+    <div class="wallet-dot"></div>
+    <span>0x8F3a7B2c1D4e6F9A8b0C2d5E7f1A3B5c7D9e0F2a</span>
+  </div>
+  <div class="section-title">Portfolio</div>
+  <div class="section-subtitle">Connected wallet holdings and trade history</div>
+
+  <div class="portfolio-grid">
+    <div class="position-card">
+      <div class="pos-token">BTC-Beta</div>
+      <div class="pos-balance">1,000.00</div>
+      <div class="pos-usd">~$102,347,520.00</div>
+      <div class="pos-change up">$102,347.52 &middot; +0.34%</div>
+    </div>
+    <div class="position-card">
+      <div class="pos-token">USDT-Beta</div>
+      <div class="pos-balance">52,000,000.00</div>
+      <div class="pos-usd">~$52,000,000.00</div>
+      <div class="pos-change up">Peg 1.0002 &middot; +0.02%</div>
+    </div>
+    <div class="position-card">
+      <div class="pos-token">ETH-Beta</div>
+      <div class="pos-balance">500,000,000.00</div>
+      <div class="pos-usd">~$1,623,905,000.00</div>
+      <div class="pos-change up">$3,247.81 &middot; +0.51%</div>
+    </div>
+  </div>
+
+  <div class="table-container">
+    <div class="table-header">
+      <h3>Transaction History</h3>
+      <span>Last 20 of 1,247</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>Pair</th>
+          <th>Dir</th>
+          <th>Amount</th>
+          <th>Price</th>
+          <th>TxHash</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="mono-muted">12:34:52</td>
+          <td class="mono-muted">V2 BTC/USDT</td>
+          <td class="dir-buy">Buy</td>
+          <td>0.50 BTC</td>
+          <td>102,347.52</td>
+          <td><a class="tx-link" href="#">0x8F3a...b2D1</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">12:33:18</td>
+          <td class="mono-muted">V4 ETH/USDT</td>
+          <td class="dir-sell">Sell</td>
+          <td>1,200 ETH</td>
+          <td>3,247.81</td>
+          <td><a class="tx-link" href="#">0x1A2b...c3D4</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">12:31:05</td>
+          <td class="mono-muted">V3 BTC/USDT</td>
+          <td class="dir-buy">Buy</td>
+          <td>0.25 BTC</td>
+          <td>102,289.14</td>
+          <td><a class="tx-link" href="#">0xE5f6...a7B8</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">12:28:44</td>
+          <td class="mono-muted">V4 BTC/USDT</td>
+          <td class="dir-sell">Sell</td>
+          <td>0.33 BTC</td>
+          <td>102,410.88</td>
+          <td><a class="tx-link" href="#">0xC9d0...E1f2</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">12:25:20</td>
+          <td class="mono-muted">V2 BTC/USDT</td>
+          <td class="dir-buy">Buy</td>
+          <td>1.00 BTC</td>
+          <td>102,198.30</td>
+          <td><a class="tx-link" href="#">0x3A4b...5c6D</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">12:22:11</td>
+          <td class="mono-muted">V4 ETH/BTC</td>
+          <td class="dir-sell">Sell</td>
+          <td>5,000 ETH</td>
+          <td>0.03174</td>
+          <td><a class="tx-link" href="#">0x7E8f...9a0B</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">12:19:56</td>
+          <td class="mono-muted">V3 BTC/USDT</td>
+          <td class="dir-buy">Buy</td>
+          <td>0.15 BTC</td>
+          <td>102,401.02</td>
+          <td><a class="tx-link" href="#">0xBc1d...2E3f</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">12:17:33</td>
+          <td class="mono-muted">V2 BTC/USDT</td>
+          <td class="dir-sell">Sell</td>
+          <td>0.08 BTC</td>
+          <td>102,520.45</td>
+          <td><a class="tx-link" href="#">0x4F5a...6b7C</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ═══════════════════════ KEEPER ═══════════════════════ -->
+<section class="page" id="page-keeper">
+  <div class="section-title">Keeper Status</div>
+  <div class="section-subtitle">Price synchronization bot — monitors Binance prices, corrects on-chain deviations</div>
+
+  <div class="keeper-banner">
+    <div class="kb-dot"></div>
+    <div class="kb-text">
+      <div class="kb-title">Keeper Online — Running</div>
+      <div class="kb-subtitle">Last heartbeat: 2s ago &middot; Uptime: 14d 6h 32m &middot; Corrections today: 3</div>
+    </div>
+    <div class="kb-pairs">
+      <span class="kb-pair-tag">V3 BTC/USDT</span>
+      <span class="kb-pair-tag">V4 BTC/USDT</span>
+      <span class="kb-pair-tag">V4 ETH/USDT</span>
+      <span class="kb-pair-tag">V4 ETH/BTC</span>
+    </div>
+  </div>
+
+  <div class="deviation-grid">
+    <div class="dev-card">
+      <div class="dev-pair">BTC-Beta / USDT-Beta</div>
+      <div class="dev-rows">
+        <div class="dev-row"><span>Binance Ref</span><span>102,350.00 USDT</span></div>
+        <div class="dev-row"><span>V3 Pool<span class="dev-version">V3</span></span><span>102,289.14 USDT</span></div>
+        <div class="dev-row"><span>Deviation</span><span class="dev-deviation ok">−0.06%</span></div>
+        <div style="margin-top:4px;"><span class="status-pill in-range">IN RANGE</span></div>
+        <div class="dev-row" style="margin-top:12px;"><span>V4 Pool<span class="dev-version">V4</span></span><span>102,410.88 USDT</span></div>
+        <div class="dev-row"><span>Deviation</span><span class="dev-deviation ok">+0.06%</span></div>
+        <div style="margin-top:4px;"><span class="status-pill in-range">IN RANGE</span></div>
+      </div>
+    </div>
+
+    <div class="dev-card">
+      <div class="dev-pair">ETH-Beta / USDT-Beta</div>
+      <div class="dev-rows">
+        <div class="dev-row"><span>Binance Ref</span><span>3,243.50 USDT</span></div>
+        <div class="dev-row"><span>V4 Pool<span class="dev-version">V4</span></span><span>3,247.81 USDT</span></div>
+        <div class="dev-row"><span>Deviation</span><span class="dev-deviation ok">+0.13%</span></div>
+        <div style="margin-top:4px;"><span class="status-pill in-range">IN RANGE</span></div>
+      </div>
+    </div>
+
+    <div class="dev-card">
+      <div class="dev-pair">ETH-Beta / BTC-Beta</div>
+      <div class="dev-rows">
+        <div class="dev-row"><span>Derived Ref</span><span>0.03169 BTC</span></div>
+        <div class="dev-row"><span>V4 Pool<span class="dev-version">V4</span></span><span>0.03174 BTC</span></div>
+        <div class="dev-row"><span>Deviation</span><span class="dev-deviation ok">+0.16%</span></div>
+        <div style="margin-top:4px;"><span class="status-pill in-range">IN RANGE</span></div>
+        <div class="dev-row" style="margin-top:12px;"><span style="color:var(--dim);">Strategy</span><span style="color:var(--dim);">ETH/USDT &divide; BTC/USDT</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="table-container">
+    <div class="table-header">
+      <h3>Correction History</h3>
+      <span>Last 50</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>Pool</th>
+          <th>Dir</th>
+          <th>Amount</th>
+          <th>Before</th>
+          <th>After</th>
+          <th>TxHash</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="mono-muted">12:31:18</td>
+          <td class="mono-muted">V3 BTC/USDT</td>
+          <td class="dir-buy">Buy BTC</td>
+          <td>2.45 BTC</td>
+          <td style="color:var(--red);">−1.23%</td>
+          <td style="color:var(--green);">−0.06%</td>
+          <td><a class="tx-link" href="#">0xAb12...cD34</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">11:47:02</td>
+          <td class="mono-muted">V4 ETH/USDT</td>
+          <td class="dir-sell">Sell ETH</td>
+          <td>842 ETH</td>
+          <td style="color:var(--red);">+1.41%</td>
+          <td style="color:var(--green);">+0.13%</td>
+          <td><a class="tx-link" href="#">0xEf56...78aB</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">10:12:55</td>
+          <td class="mono-muted">V4 BTC/USDT</td>
+          <td class="dir-sell">Sell BTC</td>
+          <td>1.88 BTC</td>
+          <td style="color:var(--red);">+1.08%</td>
+          <td style="color:var(--green);">+0.06%</td>
+          <td><a class="tx-link" href="#">0xCd90...1Ef2</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">08:35:21</td>
+          <td class="mono-muted">V3 BTC/USDT</td>
+          <td class="dir-buy">Buy BTC</td>
+          <td>3.12 BTC</td>
+          <td style="color:var(--red);">−1.67%</td>
+          <td style="color:var(--green);">−0.03%</td>
+          <td><a class="tx-link" href="#">0x3456...789a</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">06:18:44</td>
+          <td class="mono-muted">V4 ETH/USDT</td>
+          <td class="dir-buy">Buy ETH</td>
+          <td>1,250 ETH</td>
+          <td style="color:var(--red);">−2.12%</td>
+          <td style="color:var(--green);">−0.09%</td>
+          <td><a class="tx-link" href="#">0xBcDe...F012</a></td>
+        </tr>
+        <tr>
+          <td class="mono-muted">04:02:10</td>
+          <td class="mono-muted">V4 BTC/USDT</td>
+          <td class="dir-sell">Sell BTC</td>
+          <td>0.94 BTC</td>
+          <td style="color:var(--red);">+1.15%</td>
+          <td style="color:var(--green);">+0.04%</td>
+          <td><a class="tx-link" href="#">0x5678...90ab</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+</main>
+
+<script>
+// ── Page Navigation ──
+document.querySelectorAll('.nav-link').forEach(function(link) {
+  link.addEventListener('click', function() {
+    document.querySelectorAll('.nav-link').forEach(function(l) { l.classList.remove('active'); });
+    link.classList.add('active');
+    document.querySelectorAll('.page').forEach(function(p) { p.classList.remove('active'); });
+    document.getElementById('page-' + link.dataset.page).classList.add('active');
+  });
+});
+
+// ── Swap Mode Toggle ──
+document.querySelectorAll('.mode-tab').forEach(function(tab) {
+  tab.addEventListener('click', function() {
+    document.querySelectorAll('.mode-tab').forEach(function(t) { t.classList.remove('active'); });
+    tab.classList.add('active');
+    var mode = tab.dataset.mode;
+    document.getElementById('swap-normal').style.display = mode === 'normal' ? '' : 'none';
+    document.getElementById('swap-flash').style.display = mode === 'flash' ? '' : 'none';
+  });
+});
+
+// ── Swap Direction Tabs ──
+document.querySelectorAll('.dir-tab').forEach(function(tab) {
+  tab.addEventListener('click', function() {
+    document.querySelectorAll('.dir-tab').forEach(function(t) { t.classList.remove('active'); });
+    tab.classList.add('active');
+  });
+});
+
+// ── SVG Chart Renderer ──
+function renderChart(svgId, data, color, keeperIndices) {
+  var svg = document.getElementById(svgId);
+  if (!svg) return;
+  svg.innerHTML = '';
+
+  var W = 400, H = 160;
+  var pad = { top: 8, right: 8, bottom: 20, left: 8 };
+  var pw = W - pad.left - pad.right;
+  var ph = H - pad.top - pad.bottom;
+
+  var values = data.map(function(d) { return d.value; });
+  var min = Math.min.apply(null, values);
+  var max = Math.max.apply(null, values);
+  var range = max - min || 1;
+
+  function xScale(i) { return pad.left + (i / (data.length - 1)) * pw; }
+  function yScale(v) { return pad.top + ph - ((v - min) / range) * ph; }
+
+  function makeEl(tag, attrs) {
+    var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.keys(attrs).forEach(function(k) { el.setAttribute(k, attrs[k]); });
+    return el;
+  }
+
+  // Grid lines
+  var gridLines = 4;
+  for (var i = 0; i <= gridLines; i++) {
+    var gy = pad.top + (ph / gridLines) * i;
+    svg.appendChild(makeEl('line', { x1: pad.left, x2: W - pad.right, y1: gy, y2: gy, stroke: 'oklch(25% 0.012 240)', 'stroke-width': '0.5' }));
+    var val = max - (i / gridLines) * range;
+    var labelText = val >= 1000 ? (val / 1000).toFixed(1) + 'k' : val.toFixed(2);
+    svg.appendChild(makeEl('text', { x: pad.left + 4, y: gy - 4, fill: 'oklch(40% 0.015 240)', 'font-size': '9', 'font-family': "'JetBrains Mono', monospace", 'text-anchor': 'start' }));
+    svg.lastChild.textContent = labelText;
+  }
+
+  // X-axis labels
+  for (var j = 0; j < data.length; j += Math.floor(data.length / 5)) {
+    var lx = xScale(j);
+    var label = makeEl('text', { x: lx, y: H - 4, fill: 'oklch(40% 0.015 240)', 'font-size': '9', 'font-family': "'JetBrains Mono', monospace", 'text-anchor': 'middle' });
+    label.textContent = data[j].time;
+    svg.appendChild(label);
+  }
+
+  // Area fill
+  var areaD = data.map(function(d, i) { return (i === 0 ? 'M' : 'L') + xScale(i) + ',' + yScale(d.value); }).join(' ');
+  areaD += ' L' + xScale(data.length - 1) + ',' + (pad.top + ph);
+  areaD += ' L' + xScale(0) + ',' + (pad.top + ph) + ' Z';
+  svg.appendChild(makeEl('path', { d: areaD, fill: 'oklch(58% 0.16 145 / 0.08)', stroke: 'none' }));
+
+  // Line
+  var lineD = data.map(function(d, i) { return (i === 0 ? 'M' : 'L') + xScale(i) + ',' + yScale(d.value); }).join(' ');
+  svg.appendChild(makeEl('path', { d: lineD, fill: 'none', stroke: color, 'stroke-width': '1.5', 'stroke-linejoin': 'round' }));
+
+  // Keeper trade dots
+  if (keeperIndices && keeperIndices.length) {
+    keeperIndices.forEach(function(idx) {
+      svg.appendChild(makeEl('circle', { cx: xScale(idx), cy: yScale(data[idx].value), r: '3', fill: 'oklch(68% 0.16 65)', stroke: 'oklch(12% 0.015 240)', 'stroke-width': '1' }));
+    });
+  }
+}
+
+// ── Mock Price Data ──
+function genData(base, volatility, points) {
+  var data = [];
+  var val = base;
+  for (var i = 0; i < points; i++) {
+    val += (Math.random() - 0.48) * volatility * base;
+    var minsAgo = Math.floor((points - 1 - i) * 0.25);
+    var timeStr = minsAgo === 0 ? 'now' : '-' + minsAgo + 'm';
+    data.push({ time: timeStr, value: Math.round(val * 100) / 100 });
+  }
+  return data;
+}
+
+renderChart('chart-v2-btc', genData(102347, 0.0008, 40), 'oklch(65% 0.18 145)', []);
+renderChart('chart-v3-btc', genData(102289, 0.0006, 40), 'oklch(65% 0.18 145)', [8, 18, 32]);
+renderChart('chart-v4-btc', genData(102410, 0.0007, 40), 'oklch(65% 0.18 145)', [12, 25]);
+renderChart('chart-v4-eth', genData(3247, 0.0010, 40), 'oklch(62% 0.14 250)', [15, 28]);
+renderChart('chart-v4-ethbtc', genData(0.03174, 0.0005, 40), 'oklch(68% 0.16 65)', []);
+</script>
+</body>
+</html>
