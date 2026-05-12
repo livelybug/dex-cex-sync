@@ -1,0 +1,261 @@
+package chain
+
+import (
+	"context"
+	"fmt"
+	"math/big"
+	"strings"
+
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
+)
+
+// V3Client implements ChainClient for Uniswap V3 pools.
+type V3Client struct {
+	rpc        *ethclient.Client
+	factory    common.Address
+	quoterV2   common.Address
+	swapRouter common.Address
+}
+
+// NewV3Client creates a new Uniswap V3 client.
+func NewV3Client(rpc *ethclient.Client, factory, quoterV2, swapRouter common.Address) *V3Client {
+	return &V3Client{
+		rpc:        rpc,
+		factory:    factory,
+		quoterV2:   quoterV2,
+		swapRouter: swapRouter,
+	}
+}
+
+// PoolVersion returns "v3".
+func (c *V3Client) PoolVersion() PoolVersion {
+	return VersionV3
+}
+
+// GetPoolPrice reads the current sqrtPriceX96 from slot0 and computes the price.
+func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address) (*PoolPrice, error) {
+	poolABI, err := abi.JSON(strings.NewReader(v3PoolABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse V3 pool ABI: %w", err)
+	}
+
+	var slot0Result struct {
+		SqrtPriceX96 *big.Int
+		Tick         *big.Int
+		ObsIndex     uint16
+		ObsCard      uint16
+		ObsCardNext  uint16
+		FeeProto     uint8
+		Unlocked     bool
+	}
+	err = c.callContract(ctx, poolAddress, poolABI, "slot0", &slot0Result)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get slot0 for pool %s: %w", poolAddress.Hex(), err)
+	}
+
+	var token0Addr, token1Addr common.Address
+	if err := c.callContract(ctx, poolAddress, poolABI, "token0", &token0Addr); err != nil {
+		return nil, fmt.Errorf("failed to get token0: %w", err)
+	}
+	if err := c.callContract(ctx, poolAddress, poolABI, "token1", &token1Addr); err != nil {
+		return nil, fmt.Errorf("failed to get token1: %w", err)
+	}
+
+	// V3 price = (sqrtPriceX96 / 2^96)^2
+	// price = token1 per token0
+	sqrtPriceX96 := new(big.Float).SetInt(slot0Result.SqrtPriceX96)
+	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
+
+	ratio := new(big.Float).Quo(sqrtPriceX96, q96)
+	price0Per1 := new(big.Float).Mul(ratio, ratio)
+
+	var price1Per0 *big.Float
+	if price0Per1.Cmp(big.NewFloat(0)) > 0 {
+		price1Per0 = new(big.Float).Quo(big.NewFloat(1), price0Per1)
+	} else {
+		price1Per0 = big.NewFloat(0)
+	}
+
+	return &PoolPrice{
+		PoolAddress: poolAddress,
+		Version:     VersionV3,
+		Token0:      token0Addr,
+		Token1:      token1Addr,
+		Price0Per1:  price0Per1,
+		Price1Per0:  price1Per0,
+	}, nil
+}
+
+// QuoteSwap simulates a swap using V3 QuoterV2.
+func (c *V3Client) QuoteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int) (*SwapQuote, error) {
+	poolABI, err := abi.JSON(strings.NewReader(v3PoolABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse V3 pool ABI: %w", err)
+	}
+
+	tokenOut, fee, err := c.poolTokenOutAndFee(ctx, poolAddress, tokenIn, poolABI)
+	if err != nil {
+		return nil, fmt.Errorf("failed to determine token out + fee: %w", err)
+	}
+
+	quoterABI, err := abi.JSON(strings.NewReader(v3QuoterV2ABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse QuoterV2 ABI: %w", err)
+	}
+
+	quoteParams := struct {
+		TokenIn           common.Address
+		TokenOut          common.Address
+		AmountIn          *big.Int
+		Fee               *big.Int
+		SqrtPriceLimitX96 *big.Int
+	}{
+		TokenIn:           tokenIn,
+		TokenOut:          tokenOut,
+		AmountIn:          amountIn,
+		Fee:               big.NewInt(int64(fee)),
+		SqrtPriceLimitX96: big.NewInt(0),
+	}
+
+	var amountOut *big.Int
+	err = c.callContract(ctx, c.quoterV2, quoterABI, "quoteExactInputSingle", &amountOut, quoteParams)
+	if err != nil {
+		return nil, fmt.Errorf("failed to quote swap via QuoterV2: %w", err)
+	}
+
+	return &SwapQuote{
+		AmountIn:  amountIn,
+		AmountOut: amountOut,
+		TokenIn:   tokenIn,
+		TokenOut:  tokenOut,
+	}, nil
+}
+
+// ExecuteSwap sends a swap transaction through the V3 SwapRouter.
+func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int, minAmountOut *big.Int) (*types.Transaction, error) {
+	poolABI, err := abi.JSON(strings.NewReader(v3PoolABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse V3 pool ABI: %w", err)
+	}
+
+	tokenOut, fee, err := c.poolTokenOutAndFee(ctx, poolAddress, tokenIn, poolABI)
+	if err != nil {
+		return nil, fmt.Errorf("failed to determine token out + fee: %w", err)
+	}
+
+	routerABI, err := abi.JSON(strings.NewReader(v3SwapRouterABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse SwapRouter ABI: %w", err)
+	}
+
+	swapParams := struct {
+		TokenIn           common.Address
+		TokenOut          common.Address
+		Fee               *big.Int
+		Recipient         common.Address
+		AmountIn          *big.Int
+		AmountOutMinimum  *big.Int
+		SqrtPriceLimitX96 *big.Int
+	}{
+		TokenIn:           tokenIn,
+		TokenOut:          tokenOut,
+		Fee:               big.NewInt(int64(fee)),
+		Recipient:         common.Address{},
+		AmountIn:          amountIn,
+		AmountOutMinimum:  minAmountOut,
+		SqrtPriceLimitX96: big.NewInt(0),
+	}
+
+	inputData, err := routerABI.Pack("exactInputSingle", swapParams)
+	if err != nil {
+		return nil, fmt.Errorf("failed to pack exactInputSingle: %w", err)
+	}
+
+	msg := ethereum.CallMsg{
+		To:   &c.swapRouter,
+		Data: inputData,
+	}
+
+	gasLimit, err := c.rpc.EstimateGas(ctx, msg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to estimate gas: %w", err)
+	}
+
+	_ = gasLimit
+	return nil, fmt.Errorf("ExecuteSwap requires signing; use the ABI and gas estimate to build the transaction")
+}
+
+func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn common.Address, poolABI abi.ABI) (common.Address, uint32, error) {
+	var token0Addr, token1Addr common.Address
+	if err := c.callContract(ctx, poolAddr, poolABI, "token0", &token0Addr); err != nil {
+		return common.Address{}, 0, fmt.Errorf("failed to get token0: %w", err)
+	}
+	if err := c.callContract(ctx, poolAddr, poolABI, "token1", &token1Addr); err != nil {
+		return common.Address{}, 0, fmt.Errorf("failed to get token1: %w", err)
+	}
+
+	type feeResult struct {
+		Fee *big.Int
+	}
+	var fr feeResult
+	if err := c.callContract(ctx, poolAddr, poolABI, "fee", &fr); err != nil {
+		return common.Address{}, 0, fmt.Errorf("failed to get fee: %w", err)
+	}
+
+	var fee uint32
+	if fr.Fee != nil {
+		fee = uint32(fr.Fee.Uint64())
+	}
+
+	if tokenIn == token0Addr {
+		return token1Addr, fee, nil
+	}
+	if tokenIn == token1Addr {
+		return token0Addr, fee, nil
+	}
+	return common.Address{}, 0, fmt.Errorf("token %s is not part of pool %s", tokenIn.Hex(), poolAddr.Hex())
+}
+
+func (c *V3Client) callContract(ctx context.Context, contractAddr common.Address, parsed abi.ABI, method string, result interface{}, args ...interface{}) error {
+	data, err := parsed.Pack(method, args...)
+	if err != nil {
+		return fmt.Errorf("failed to pack call data for %s: %w", method, err)
+	}
+
+	msg := ethereum.CallMsg{
+		To:   &contractAddr,
+		Data: data,
+	}
+
+	raw, err := c.rpc.CallContract(ctx, msg, nil)
+	if err != nil {
+		return fmt.Errorf("eth_call %s failed: %w", method, err)
+	}
+
+	if err := parsed.UnpackIntoInterface(result, method, raw); err != nil {
+		return fmt.Errorf("failed to unpack result for %s: %w", method, err)
+	}
+	return nil
+}
+
+const v3PoolABI = `[
+	{"inputs":[],"name":"slot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint16","name":"observationIndex","type":"uint16"},{"internalType":"uint16","name":"observationCardinality","type":"uint16"},{"internalType":"uint16","name":"observationCardinalityNext","type":"uint16"},{"internalType":"uint8","name":"feeProtocol","type":"uint8"},{"internalType":"bool","name":"unlocked","type":"bool"}],"stateMutability":"view","type":"function"},
+	{"inputs":[],"name":"token0","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},
+	{"inputs":[],"name":"token1","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},
+	{"inputs":[],"name":"fee","outputs":[{"internalType":"uint24","name":"","type":"uint24"}],"stateMutability":"view","type":"function"}
+]`
+
+const v3QuoterV2ABI = `[
+	{"inputs":[{"components":[{"internalType":"address","name":"tokenIn","type":"address"},{"internalType":"address","name":"tokenOut","type":"address"},{"internalType":"uint256","name":"amountIn","type":"uint256"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IQuoterV2.QuoteExactInputSingleParams","name":"params","type":"tuple"}],"name":"quoteExactInputSingle","outputs":[{"internalType":"uint256","name":"amountOut","type":"uint256"}],"stateMutability":"nonpayable","type":"function"}
+]`
+
+const v3SwapRouterABI = `[
+	{"inputs":[{"components":[{"internalType":"address","name":"tokenIn","type":"address"},{"internalType":"address","name":"tokenOut","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"address","name":"recipient","type":"address"},{"internalType":"uint256","name":"amountIn","type":"uint256"},{"internalType":"uint256","name":"amountOutMinimum","type":"uint256"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct ISwapRouter.ExactInputSingleParams","name":"params","type":"tuple"}],"name":"exactInputSingle","outputs":[{"internalType":"uint256","name":"amountOut","type":"uint256"}],"stateMutability":"payable","type":"function"}
+]`
+
+// V3SwapEventSignature is the Keccak256 hash of the V3 Swap event.
+var V3SwapEventSignature = common.HexToHash("0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67")
