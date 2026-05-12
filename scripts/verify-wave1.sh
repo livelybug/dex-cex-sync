@@ -10,10 +10,13 @@ set -euo pipefail
 THREAD="all"
 JSON_OUT=0
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+
 # worktree project roots (configurable via env)
-CONTRACTS_PATH="${CONTRACTS_PATH:-/home/lvshiwei/projects/contracts/contracts}"
-KEEPER_PATH="${KEEPER_PATH:-/home/lvshiwei/projects/keeper}"
-UI_PATH="${UI_PATH:-/home/lvshiwei/projects/ui/ui}"
+CONTRACTS_PATH="${CONTRACTS_PATH:-$REPO_ROOT/contracts}"
+KEEPER_PATH="${KEEPER_PATH:-$REPO_ROOT/keeper}"
+UI_PATH="${UI_PATH:-$REPO_ROOT/ui}"
 
 # --- colors ---
 RED='\033[0;31m'

@@ -4,17 +4,20 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 
+	"dex-cex-sync/keeper/internal/api"
 	"dex-cex-sync/keeper/internal/chain"
 	"dex-cex-sync/keeper/internal/config"
 	"dex-cex-sync/keeper/internal/db"
-	"dex-cex-sync/keeper/internal/events"
+	"dex-cex-sync/keeper/internal/keeper"
 	"dex-cex-sync/keeper/internal/monitor"
 )
 
@@ -44,6 +47,12 @@ func main() {
 	}
 	defer rpcClient.Close()
 	log.Println("Connected to Sepolia RPC")
+
+	// Parse private key for keeper operations.
+	privateKey, err := crypto.HexToECDSA(cfg.PrivateKey[2:])
+	if err != nil {
+		log.Fatalf("Failed to parse private key: %v", err)
+	}
 
 	// Build chain clients for each Uniswap version.
 	var chainClients []chain.ChainClient
@@ -87,20 +96,18 @@ func main() {
 		v2PoolAddrs = append(v2PoolAddrs, addr)
 	}
 
-	// Initialize event scanner with cursor from database.
-	eventScanner, err := events.NewScanner(rpcClient, store, v2PoolAddrs)
-	if err != nil {
-		log.Fatalf("Failed to initialize event scanner: %v", err)
-	}
-	log.Printf("Event scanner initialized (last scanned: %d)", eventScanner.LastScannedBlock())
-
 	// Start WebSocket block listener if WS URL is configured.
 	var wsClient *monitor.WSClient
 	if cfg.SepoliaWSURL != "" {
 		wsClient = monitor.NewWSClient(cfg.SepoliaWSURL)
 		wsClient.Start()
 		log.Println("WebSocket block listener started")
+	} else {
+		log.Fatalf("WebSocket URL is required for keeper operation")
 	}
+
+	// Create and start the keeper.
+	k := keeper.New(cfg, store, rpcClient, wsClient, privateKey, chainClients, rpcClient)
 
 	// Graceful shutdown setup.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -122,28 +129,24 @@ func main() {
 	}
 	log.Println("---------------------------")
 
-	log.Println("Keeper running. Press Ctrl+C to stop.")
+	log.Println("Keeper starting...")
 
-	// Event loop: scan each new block for V2 Swap events.
 	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case bh, ok := <-wsClient.Blocks():
-				if !ok {
-					return
-				}
-				if err := eventScanner.ScanBlock(ctx, bh.Number); err != nil {
-					log.Printf("WARN: failed to scan block %d: %v", bh.Number, err)
-				}
-				// M3 price check and M4 correction will be integrated in Wave 2.
-			case err, ok := <-wsClient.Errors():
-				if !ok {
-					return
-				}
-				log.Printf("WARN: WebSocket error: %v", err)
-			}
+		if err := k.Run(ctx); err != nil {
+			log.Fatalf("Keeper run failed: %v", err)
+		}
+	}()
+
+	// Start HTTP API server.
+	apiHandler := api.NewAPI(store, rpcClient, cfg.Tokens)
+	apiServer := &http.Server{
+		Addr:    fmt.Sprintf(":%d", cfg.APIPort),
+		Handler: apiHandler.Handler(),
+	}
+	go func() {
+		log.Printf("API server listening on :%d", cfg.APIPort)
+		if err := apiServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("API server error: %v", err)
 		}
 	}()
 
@@ -155,9 +158,9 @@ func main() {
 	if wsClient != nil {
 		wsClient.Stop()
 	}
-
-	_ = chainClients
-	_ = eventScanner
+	if err := apiServer.Shutdown(context.Background()); err != nil {
+		log.Printf("WARN: API server shutdown error: %v", err)
+	}
 
 	log.Println("Keeper stopped.")
 	fmt.Println("dex-cex-sync keeper exited.")
