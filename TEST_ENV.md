@@ -33,19 +33,8 @@ cd keeper && go build -o keeper ./cmd/keeper/ && cd ..
 mkdir -p keeper/data
 
 # 启动（前台运行，Ctrl+C 停止）
-cd keeper
-
-CONFIG_PATH=../deploy/config.json \
-SQLITE_PATH=data/keeper.db \
-SEPOLIA_RPC_URL=$(grep SEPOLIA_RPC_URL ../deploy/.env | cut -d= -f2) \
-SEPOLIA_WS_URL=$(grep SEPOLIA_WS_URL ../deploy/.env | cut -d= -f2) \
-PRIVATE_KEY=$(grep PRIVATE_KEY ../deploy/.env | cut -d= -f2) \
-./keeper
-
-cd ..
+scripts/start-local.sh
 ```
-
-> 后台运行：`cd keeper && nohup ./keeper > keeper.log 2>&1 & cd ..`（记得先设好环境变量）
 
 启动成功后输出类似：
 
@@ -61,16 +50,7 @@ Keeper HTTP API: `http://localhost:8080`
 # 安装依赖
 cd ui && npm install && cd ..
 
-# 配置 Keeper API 地址
-echo 'VITE_KEEPER_API_URL=http://localhost:8080' > ui/.env
-
-# 启动开发服务器（前台运行，Ctrl+C 停止）
-cd ui && npx vite --host 0.0.0.0 && cd ..
-```
-
-> 后台运行：`cd ui && nohup npx vite --host 0.0.0.0 > vite.log 2>&1 & cd ..`
-
-前端地址: `http://localhost:5173`
+scripts/start-ui.sh
 
 ## 4. 验证
 
@@ -92,12 +72,3 @@ pkill -f "./keeper"
 pkill -f "vite"
 ```
 
-## 常见问题
-
-**Keeper 启动报 "Insufficient ETH balance"** — Keeper 地址 Sepolia ETH 不足，从 [Sepolia Faucet](https://www.alchemy.com/faucets/ethereum-sepolia) 领取。
-
-**前端无法连接 Keeper API** — 检查 `ui/.env` 中 `VITE_KEEPER_API_URL` 是否正确。
-
-**MetaMask 看不到代币余额** — 手动添加代币合约地址（见 `contracts/tokens.json`）。
-
-**端口被占用** — 修改 Keeper 端口：编辑 `deploy/config.json` 的 `api_port`，同步修改 `ui/.env` 的 `VITE_KEEPER_API_URL`。
