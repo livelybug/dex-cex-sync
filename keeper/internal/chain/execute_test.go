@@ -186,6 +186,7 @@ func TestV3ExecuteSwapConfiguredTransactorSendsSignedTransaction(t *testing.T) {
 func TestV4ExecuteSwapConfiguredTransactorSendsSignedTransaction(t *testing.T) {
 	poolManager := common.HexToAddress("0x00000000000000000000000000000000000000e8")
 	quoter := common.HexToAddress("0x00000000000000000000000000000000000000e9")
+	swapRouter := common.HexToAddress("0x00000000000000000000000000000000000000ea")
 	poolID := common.HexToAddress("0x00000000000000000000000000000000000000f0")
 	tokenIn := common.HexToAddress("0x00000000000000000000000000000000000000f6")
 	tokenOut := common.HexToAddress("0x0000000000000000000000000000000000000017")
@@ -214,7 +215,7 @@ func TestV4ExecuteSwapConfiguredTransactorSendsSignedTransaction(t *testing.T) {
 		},
 	}
 
-	client := NewV4Client(rpcClient, poolManager, quoter, poolKeys)
+	client := NewV4Client(rpcClient, poolManager, quoter, swapRouter, poolKeys)
 	client.ConfigureTransactor(privateKey, big.NewInt(11155111))
 
 	tx, err := client.ExecuteSwap(context.Background(), poolID, tokenIn, tokenAmount(1), tokenAmount(2))
@@ -233,8 +234,8 @@ func TestV4ExecuteSwapConfiguredTransactorSendsSignedTransaction(t *testing.T) {
 	if got := rpcAPI.sentTx.Nonce(); got != rpcAPI.nonce {
 		t.Fatalf("nonce = %d, want %d", got, rpcAPI.nonce)
 	}
-	if to := rpcAPI.sentTx.To(); to == nil || *to != poolManager {
-		t.Fatalf("tx.To = %v, want %s", to, poolManager.Hex())
+	if to := rpcAPI.sentTx.To(); to == nil || *to != swapRouter {
+		t.Fatalf("tx.To = %v, want %s", to, swapRouter.Hex())
 	}
 	if rpcAPI.sentTx.ChainId().Cmp(big.NewInt(11155111)) != 0 {
 		t.Fatalf("chain id = %s, want 11155111", rpcAPI.sentTx.ChainId())

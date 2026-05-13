@@ -54,9 +54,10 @@ type V4PoolConfig struct {
 
 // V4Config holds Uniswap V4 contract addresses.
 type V4Config struct {
-	PoolManager string                   `json:"pool_manager"`
-	Quoter      string                   `json:"quoter"`
-	Pools       map[string]V4PoolConfig  `json:"pools"`
+	PoolManager string                  `json:"pool_manager"`
+	Quoter      string                  `json:"quoter"`
+	SwapRouter  string                  `json:"swap_router"`
+	Pools       map[string]V4PoolConfig `json:"pools"`
 }
 
 // DefaultConfig returns a Config with sensible defaults.

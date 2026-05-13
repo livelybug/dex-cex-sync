@@ -41,17 +41,20 @@ type V4Client struct {
 	rpc         *ethclient.Client
 	poolManager common.Address
 	quoter      common.Address
+	swapRouter  common.Address // V4SwapRouter contract address (for unlock/settle/take)
 	poolKeys    map[common.Address]V4PoolKey
 	tx          transactorConfig
 }
 
 // NewV4Client creates a new Uniswap V4 client.
 // poolKeys maps pool IDs (addresses derived from keccak256(PoolKey)) to their PoolKey structs.
-func NewV4Client(rpc *ethclient.Client, poolManager, quoter common.Address, poolKeys map[common.Address]V4PoolKey) *V4Client {
+// swapRouter is the V4SwapRouter contract address that implements unlock/settle/take.
+func NewV4Client(rpc *ethclient.Client, poolManager, quoter, swapRouter common.Address, poolKeys map[common.Address]V4PoolKey) *V4Client {
 	return &V4Client{
 		rpc:         rpc,
 		poolManager: poolManager,
 		quoter:      quoter,
+		swapRouter:  swapRouter,
 		poolKeys:    poolKeys,
 	}
 }
@@ -266,7 +269,6 @@ func (c *V4Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 	}, nil
 }
 
-// ExecuteSwap sends a swap transaction through the V4 PoolManager.
 func (c *V4Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int, minAmountOut *big.Int) (*types.Transaction, error) {
 	poolKey, ok := c.poolKeys[poolAddress]
 	if !ok {
@@ -278,38 +280,46 @@ func (c *V4Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		return nil, fmt.Errorf("V4 ExecuteSwap: %w", err)
 	}
 
-	pmABI, err := abi.JSON(strings.NewReader(v4PoolManagerFullABI))
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse V4 PoolManager ABI: %w", err)
+	sqrtPriceLimitX96 := big.NewInt(MinSqrtRatioPlusOne)
+	if !zeroForOne {
+		sqrtPriceLimitX96 = maxSqrtRatioMinusOne()
 	}
 
-	swapParams := struct {
-		ZeroForOne        bool
-		AmountSpecified   *big.Int
-		SqrtPriceLimitX96 *big.Int
-	}{
-		ZeroForOne:        zeroForOne,
-		AmountSpecified:   new(big.Int).Set(amountIn),
-		SqrtPriceLimitX96: big.NewInt(0),
+	amountOutMin := big.NewInt(0)
+	if minAmountOut != nil {
+		amountOutMin = minAmountOut
 	}
 
-	inputData, err := pmABI.Pack("swap", poolKey, swapParams, []byte{})
+	routerABI, err := abi.JSON(strings.NewReader(v4SwapRouterABI))
 	if err != nil {
-		return nil, fmt.Errorf("failed to pack swap: %w", err)
+		return nil, fmt.Errorf("failed to parse V4SwapRouter ABI: %w", err)
+	}
+
+	amountSpecified := new(big.Int).Set(amountIn)
+
+	inputData, err := routerABI.Pack("executeSwap",
+		poolKey,
+		zeroForOne,
+		amountSpecified,
+		sqrtPriceLimitX96,
+		amountOutMin,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to pack executeSwap: %w", err)
 	}
 
 	msg := ethereum.CallMsg{
 		From: c.tx.fromAddr,
-		To:   &c.poolManager,
+		To:   &c.swapRouter,
 		Data: inputData,
 	}
 
 	gasLimit, err := c.rpc.EstimateGas(ctx, msg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to estimate gas: %w", err)
+		return nil, fmt.Errorf("failed to estimate gas for V4 swap: %w", err)
 	}
 
-	return c.tx.sendTransaction(ctx, c.rpc, c.poolManager, inputData, gasLimit)
+	return c.tx.sendTransaction(ctx, c.rpc, c.swapRouter, inputData, gasLimit)
 }
 
 func (c *V4Client) poolTokenOutAndDirection(poolKey V4PoolKey, tokenIn common.Address) (common.Address, bool, error) {
@@ -343,6 +353,10 @@ func (c *V4Client) callContract(ctx context.Context, contractAddr common.Address
 	}
 	return nil
 }
+
+const v4SwapRouterABI = `[
+	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct IV4PoolManager.PoolKey","name":"key","type":"tuple"},{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"int256","name":"amountSpecified","type":"int256"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"},{"internalType":"uint256","name":"amountOutMinimum","type":"uint256"}],"name":"executeSwap","outputs":[{"internalType":"int256","name":"delta","type":"int256"}],"stateMutability":"nonpayable","type":"function"}
+]`
 
 const v4PoolManagerFullABI = `[
 	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"},{"components":[{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"int256","name":"amountSpecified","type":"int256"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IPoolManager.SwapParams","name":"params","type":"tuple"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"name":"swap","outputs":[{"internalType":"int256","name":"delta","type":"int256"}],"stateMutability":"payable","type":"function"}

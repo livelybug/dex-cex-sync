@@ -119,6 +119,7 @@ func main() {
 			rpcClient,
 			common.HexToAddress(cfg.UniswapV4.PoolManager),
 			common.HexToAddress(cfg.UniswapV4.Quoter),
+			common.HexToAddress(cfg.UniswapV4.SwapRouter),
 			v4PoolKeys,
 		)
 		chainClients = append(chainClients, v4Client)
