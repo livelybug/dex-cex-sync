@@ -53,7 +53,7 @@ export const TOKENS: Record<string, TokenConfig> = {
   usdtBeta: {
     address: MOCK.tokens.usdtBeta,
     symbol: 'USDT-Beta',
-    decimals: 6,
+    decimals: 18,
   },
   ethBeta: {
     address: MOCK.tokens.ethBeta,

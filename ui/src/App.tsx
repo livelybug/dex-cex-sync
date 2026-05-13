@@ -36,7 +36,7 @@ export default function App() {
     pair: 'BTC-USDT',
     pool: 'v3',
   })
-  const [activeTab, setActiveTab] = useState<TabId>('balances')
+  const [activeTab, setActiveTab] = useState<TabId>('swap')
 
   useEffect(() => {
     const onHashChange = () => setPage(getPageFromHash())
@@ -121,7 +121,6 @@ export default function App() {
             {activeTab === 'balances' ? <Balances /> : <TransactionHistory />}
           </div>
         </div>
-      </div>
     </Layout>
   )
 }
