@@ -2,27 +2,25 @@ package executor
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"fmt"
 	"math/big"
 	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/ethclient"
 
+	"dex-cex-sync/keeper/internal/chain"
 	"dex-cex-sync/keeper/internal/db"
 )
 
 // CorrectionTask represents a swap correction to be submitted on-chain.
 type CorrectionTask struct {
-	PoolAddress  common.Address
-	PoolVersion  string
-	TokenIn      common.Address
-	AmountIn     *big.Int
-	MinAmountOut *big.Int
+	PoolAddress   common.Address
+	PoolVersion   string
+	TokenIn       common.Address
+	AmountIn      *big.Int
+	MinAmountOut  *big.Int
+	Trader        chain.PoolTrader
 	DetectedPrice float64
 	TargetPrice   float64
 	Deviation     float64
@@ -32,36 +30,24 @@ type CorrectionTask struct {
 // It reads from a channel and sends transactions one at a time, using
 // eth_getTransactionCount for nonce management.
 type SubmitLoop struct {
-	privateKey *ecdsa.PrivateKey
-	chainID    *big.Int
-	rpc        *ethclient.Client
-	fromAddr   common.Address
-	gasTipCap  *big.Int
-
-	ch    chan *CorrectionTask
-	errs  chan error
-	wg    sync.WaitGroup
-	ctx   context.Context
+	ch     chan *CorrectionTask
+	errs   chan error
+	wg     sync.WaitGroup
+	ctx    context.Context
 	cancel context.CancelFunc
 
 	store *db.Store
 }
 
 // NewSubmitLoop creates a new submit loop for serialised transaction sending.
-func NewSubmitLoop(privateKey *ecdsa.PrivateKey, chainID *big.Int, rpc *ethclient.Client, store *db.Store) *SubmitLoop {
-	fromAddr := crypto.PubkeyToAddress(privateKey.PublicKey)
+func NewSubmitLoop(store *db.Store) *SubmitLoop {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &SubmitLoop{
-		privateKey: privateKey,
-		chainID:    chainID,
-		rpc:        rpc,
-		fromAddr:   fromAddr,
-		gasTipCap:  big.NewInt(2e9), // 2 Gwei
-		ch:         make(chan *CorrectionTask, 16),
-		errs:       make(chan error, 8),
-		ctx:        ctx,
-		cancel:     cancel,
-		store:      store,
+		ch:     make(chan *CorrectionTask, 16),
+		errs:   make(chan error, 8),
+		ctx:    ctx,
+		cancel: cancel,
+		store:  store,
 	}
 }
 
@@ -112,43 +98,31 @@ func (s *SubmitLoop) run() {
 }
 
 func (s *SubmitLoop) processTask(task *CorrectionTask) {
-	nonce, err := s.rpc.PendingNonceAt(s.ctx, s.fromAddr)
-	if err != nil {
-		s.logCorrection(task, 0, "", false, fmt.Sprintf("nonce error: %v", err))
-		s.sendError(fmt.Errorf("nonce error: %w", err))
+	if task.Trader == nil {
+		err := fmt.Errorf("no trader configured for pool %s", task.PoolAddress.Hex())
+		s.logCorrection(task, "", false, err.Error())
+		s.sendError(fmt.Errorf("execute swap: %w", err))
 		return
 	}
 
-	gasPrice, err := s.rpc.SuggestGasPrice(s.ctx)
+	tx, err := task.Trader.ExecuteSwap(s.ctx, task.PoolAddress, task.TokenIn, task.AmountIn, task.MinAmountOut)
 	if err != nil {
-		s.logCorrection(task, 0, "", false, fmt.Sprintf("gas price error: %v", err))
-		s.sendError(fmt.Errorf("gas price error: %w", err))
+		s.logCorrection(task, "", false, err.Error())
+		s.sendError(fmt.Errorf("execute swap: %w", err))
 		return
 	}
 
-	// Build a simple value-transfer tx as placeholder.
-	// The actual swap logic is handled by ChainClient.ExecuteSwap.
-	tx := types.NewTransaction(nonce, task.PoolAddress, task.AmountIn, 200000, gasPrice, nil)
-
-	signedTx, err := types.SignTx(tx, types.NewEIP155Signer(s.chainID), s.privateKey)
-	if err != nil {
-		s.logCorrection(task, nonce, "", false, fmt.Sprintf("sign error: %v", err))
-		s.sendError(fmt.Errorf("sign tx: %w", err))
+	if tx == nil {
+		err := fmt.Errorf("nil transaction returned for pool %s", task.PoolAddress.Hex())
+		s.logCorrection(task, "", false, err.Error())
+		s.sendError(fmt.Errorf("execute swap: %w", err))
 		return
 	}
 
-	err = s.rpc.SendTransaction(s.ctx, signedTx)
-	txHash := signedTx.Hash().Hex()
-	if err != nil {
-		s.logCorrection(task, nonce, txHash, false, fmt.Sprintf("send error: %v", err))
-		s.sendError(fmt.Errorf("send tx: %w", err))
-		return
-	}
-
-	s.logCorrection(task, nonce, txHash, true, "")
+	s.logCorrection(task, tx.Hash().Hex(), true, "")
 }
 
-func (s *SubmitLoop) logCorrection(task *CorrectionTask, nonce uint64, txHash string, success bool, errMsg string) {
+func (s *SubmitLoop) logCorrection(task *CorrectionTask, txHash string, success bool, errMsg string) {
 	action := "buy_base"
 	if task.Deviation > 0 {
 		action = "sell_base"

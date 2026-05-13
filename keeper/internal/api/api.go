@@ -246,6 +246,9 @@ func (a *API) fetchBalance(ctx context.Context, tokenAddress, walletAddress comm
 	if len(result) == 0 {
 		return "0", nil
 	}
+	if len(result) != 32 {
+		return "", fmt.Errorf("unexpected balanceOf result length: got %d bytes, want 32", len(result))
+	}
 
 	balance := new(big.Int).SetBytes(result)
 	return balance.String(), nil

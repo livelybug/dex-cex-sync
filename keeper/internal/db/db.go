@@ -21,6 +21,11 @@ func NewStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
 	}
 
+	if path == ":memory:" {
+		database.SetMaxOpenConns(1)
+		database.SetMaxIdleConns(1)
+	}
+
 	// Enable WAL mode for better concurrent read performance.
 	if _, err := database.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		return nil, fmt.Errorf("failed to set journal mode: %w", err)

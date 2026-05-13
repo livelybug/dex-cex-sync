@@ -354,3 +354,109 @@ func encodeBalanceOfTest(addr common.Address) []byte {
 	copy(data[16:36], addr.Bytes())
 	return data
 }
+
+// TestBalancesEndpointMalformedRPCResponse verifies that a non-32-byte RPC
+// result causes the balances endpoint to return 500 rather than silently
+// producing a garbage balance.
+func TestBalancesEndpointMalformedRPCResponse(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	addr := "0x00000000000000000000000000000000000000aa"
+
+	if err := store.InsertSwapEvent(100, "0xtx1", 0, "0xpool-a", addr, "1", "0", "0", "1", now); err != nil {
+		t.Fatalf("InsertSwapEvent() error = %v", err)
+	}
+
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID int64 `json:"id"`
+		}
+		_ = json.Unmarshal(body, &req)
+		resp := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result":  "0xdeadbeef",
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer rpcServer.Close()
+
+	rpcClient, err := ethclient.Dial(rpcServer.URL)
+	if err != nil {
+		t.Fatalf("ethclient.Dial() error = %v", err)
+	}
+	t.Cleanup(rpcClient.Close)
+
+	apiServer := httptest.NewServer(api.NewAPI(store, rpcClient, config.TokenConfig{
+		BTCBeta:  "0x00000000000000000000000000000000000000b1",
+		ETHBeta:  "0x00000000000000000000000000000000000000e1",
+		USDTBeta: "0x00000000000000000000000000000000000000f1",
+	}).Handler())
+	defer apiServer.Close()
+
+	resp, err := http.Get(apiServer.URL + "/api/balances")
+	if err != nil {
+		t.Fatalf("GET /api/balances error = %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusInternalServerError)
+	}
+}
+
+func TestPriceHistoryHoursValidation(t *testing.T) {
+	store := newTestStore(t)
+	server := httptest.NewServer(api.NewAPI(store, nil, config.TokenConfig{}).Handler())
+	defer server.Close()
+
+	tests := []struct {
+		name       string
+		query      string
+		wantStatus int
+	}{
+		{"invalid string", "?hours=abc", http.StatusBadRequest},
+		{"zero treated as default", "?hours=0", http.StatusOK},
+		{"negative treated as default", "?hours=-5", http.StatusOK},
+		{"valid hours", "?hours=24", http.StatusOK},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, err := http.Get(server.URL + "/api/price-history" + tt.query)
+			if err != nil {
+				t.Fatalf("GET error = %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tt.wantStatus {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestMethodNotAllowed(t *testing.T) {
+	store := newTestStore(t)
+	server := httptest.NewServer(api.NewAPI(store, nil, config.TokenConfig{}).Handler())
+	defer server.Close()
+
+	endpoints := []string{
+		"/api/price-history",
+		"/api/transactions",
+		"/api/keeper-status",
+	}
+
+	for _, endpoint := range endpoints {
+		t.Run(endpoint, func(t *testing.T) {
+			resp, err := http.Post(server.URL+endpoint, "application/json", strings.NewReader("{}"))
+			if err != nil {
+				t.Fatalf("POST error = %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusMethodNotAllowed {
+				t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusMethodNotAllowed)
+			}
+		})
+	}
+}

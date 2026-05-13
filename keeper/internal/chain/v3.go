@@ -2,6 +2,7 @@ package chain
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"fmt"
 	"math/big"
 	"strings"
@@ -19,6 +20,7 @@ type V3Client struct {
 	factory    common.Address
 	quoterV2   common.Address
 	swapRouter common.Address
+	tx         transactorConfig
 }
 
 // NewV3Client creates a new Uniswap V3 client.
@@ -29,6 +31,11 @@ func NewV3Client(rpc *ethclient.Client, factory, quoterV2, swapRouter common.Add
 		quoterV2:   quoterV2,
 		swapRouter: swapRouter,
 	}
+}
+
+// ConfigureTransactor wires the signer used for swap execution.
+func (c *V3Client) ConfigureTransactor(privateKey *ecdsa.PrivateKey, chainID *big.Int) {
+	c.tx.configure(privateKey, chainID)
 }
 
 // PoolVersion returns "v3".
@@ -164,7 +171,7 @@ func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		TokenIn:           tokenIn,
 		TokenOut:          tokenOut,
 		Fee:               big.NewInt(int64(fee)),
-		Recipient:         common.Address{},
+		Recipient:         c.tx.fromAddr,
 		AmountIn:          amountIn,
 		AmountOutMinimum:  minAmountOut,
 		SqrtPriceLimitX96: big.NewInt(0),
@@ -176,6 +183,7 @@ func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 	}
 
 	msg := ethereum.CallMsg{
+		From: c.tx.fromAddr,
 		To:   &c.swapRouter,
 		Data: inputData,
 	}
@@ -185,8 +193,7 @@ func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		return nil, fmt.Errorf("failed to estimate gas: %w", err)
 	}
 
-	_ = gasLimit
-	return nil, fmt.Errorf("ExecuteSwap requires signing; use the ABI and gas estimate to build the transaction")
+	return c.tx.sendTransaction(ctx, c.rpc, c.swapRouter, inputData, gasLimit)
 }
 
 func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn common.Address, poolABI abi.ABI) (common.Address, uint32, error) {
@@ -220,7 +227,7 @@ func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn com
 	return common.Address{}, 0, fmt.Errorf("token %s is not part of pool %s", tokenIn.Hex(), poolAddr.Hex())
 }
 
-func (c *V3Client) callContract(ctx context.Context, contractAddr common.Address, parsed abi.ABI, method string, result interface{}, args ...interface{}) error {
+func (c *V3Client) callContract(ctx context.Context, contractAddr common.Address, parsed abi.ABI, method string, result any, args ...any) error {
 	data, err := parsed.Pack(method, args...)
 	if err != nil {
 		return fmt.Errorf("failed to pack call data for %s: %w", method, err)

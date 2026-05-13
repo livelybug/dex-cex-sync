@@ -64,7 +64,15 @@ func New(
 
 	chainID := big.NewInt(11155111) // Sepolia chain ID
 
-	submitLoop := executor.NewSubmitLoop(privateKey, chainID, rpcClient, store)
+	for _, client := range chainClients {
+		if signer, ok := client.(interface {
+			ConfigureTransactor(*ecdsa.PrivateKey, *big.Int)
+		}); ok {
+			signer.ConfigureTransactor(privateKey, chainID)
+		}
+	}
+
+	submitLoop := executor.NewSubmitLoop(store)
 
 	pools := buildPoolEntries(cfg, chainClients)
 
@@ -116,11 +124,13 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 		case chain.VersionV4:
 			for pair, addr := range cfg.UniswapV4.Pools {
 				baseT, quoteT := btcAddr, usdtAddr
-				derived := pair == "ETHBTC"
-				if pair == "ETHUSDT" {
+				derived := false
+				switch pair {
+				case "ETHUSDT":
 					baseT, quoteT = ethAddr, usdtAddr
-				} else if pair == "ETHBTC" {
+				case "ETHBTC":
 					baseT, quoteT = ethAddr, btcAddr
+					derived = true
 				}
 				pools = append(pools, PoolEntry{
 					Address:     addr,
@@ -158,6 +168,11 @@ func (k *Keeper) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case err, ok := <-k.submitLoop.Errors():
+			if !ok {
+				return nil
+			}
+			return fmt.Errorf("submit loop: %w", err)
 		case bh, ok := <-k.ws.Blocks():
 			if !ok {
 				return fmt.Errorf("websocket blocks channel closed")
@@ -271,8 +286,8 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 		// Determine correction direction
 		tokenIn, _ := executor.DetermineDirection(deviation, pool.BaseToken, pool.QuoteToken)
 
-		// Compute reserve limit (10% of pool reserves)
-		reserveLimit := computeReserveLimit(pp)
+		// Compute reserve limit in token units expected by search.go.
+		reserveLimit := computeReserveLimit(pp, tokenIn, pool)
 
 		// Compute target price
 		var targetPrice float64
@@ -302,17 +317,18 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 			continue
 		}
 
-		// Submit correction
-		task := &executor.CorrectionTask{
-			PoolAddress:   common.HexToAddress(pool.Address),
-			PoolVersion:   string(pool.Version),
-			TokenIn:       tokenIn,
-			AmountIn:       result.AmountIn,
-			MinAmountOut:   result.Quote.AmountOut,
-			DetectedPrice:  poolPriceToFloat(pp, pool),
-			TargetPrice:    targetPrice,
-			Deviation:      deviation,
-		}
+			// Submit correction
+			task := &executor.CorrectionTask{
+				PoolAddress:   common.HexToAddress(pool.Address),
+				PoolVersion:   string(pool.Version),
+				TokenIn:       tokenIn,
+				AmountIn:      result.AmountIn,
+				MinAmountOut:  result.Quote.AmountOut,
+				Trader:        pool.Client,
+				DetectedPrice: poolPriceToFloat(pp, pool),
+				TargetPrice:   targetPrice,
+				Deviation:     deviation,
+			}
 
 		if err := k.submitLoop.Submit(task); err != nil {
 			log.Printf("WARN: submit correction for %s: %v", pool.Pair, err)
@@ -359,15 +375,22 @@ func (k *Keeper) checkStartup(ctx context.Context) error {
 	return nil
 }
 
-func computeReserveLimit(pp *chain.PoolPrice) *big.Int {
-	var reserve *big.Float
-	if pp.Price0Per1 != nil {
-		reserve = pp.Price0Per1
-	} else {
-		reserve = big.NewFloat(1e24)
+func computeReserveLimit(pp *chain.PoolPrice, tokenIn common.Address, pool PoolEntry) *big.Int {
+	quoteLimit := new(big.Int).Mul(big.NewInt(1_000_000), big.NewInt(1e18)) // 10% of 10M USDT floor
+	if tokenIn == pool.QuoteToken {
+		return quoteLimit
 	}
-	reserveLimit := new(big.Float).Mul(reserve, big.NewFloat(0.1))
-	limitInt, _ := reserveLimit.Int(nil)
+	if tokenIn != pool.BaseToken || pp == nil {
+		return big.NewInt(0)
+	}
+
+	price := poolPriceToFloat(pp, pool)
+	if price <= 0 {
+		return big.NewInt(0)
+	}
+
+	limitFloat := new(big.Float).Quo(new(big.Float).SetInt(quoteLimit), big.NewFloat(price))
+	limitInt, _ := limitFloat.Int(nil)
 	return limitInt
 }
 

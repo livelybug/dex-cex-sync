@@ -1,8 +1,8 @@
 {
-  "sepolia_rpc_url": "https://sepolia.infura.io/v3/YOUR_PROJECT_ID",
-  "sepolia_ws_url": "wss://sepolia.infura.io/ws/v3/YOUR_PROJECT_ID",
-  "private_key": "YOUR_PRIVATE_KEY_WITHOUT_0x_PREFIX",
-  "keeper_address": "0x_YOUR_KEEPER_ADDRESS",
+  "sepolia_rpc_url": "https://sepolia.infura.io/v3/827156e77aab4c168ad4d70412790dc5",
+  "sepolia_ws_url": "wss://sepolia.infura.io/ws/v3/827156e77aab4c168ad4d70412790dc5",
+  "private_key": "a248cc5a47872947fe3b94b3f3326ca1769ddeae17aa3ce86fb85f8471c107cf",
+  "keeper_address": "0x347a8539dfeC1f900B5030b13e4ed89b922dc3D7",
   "sqlite_path": "data/keeper.db",
   "api_port": 8080,
   "binance_api_url": "https://api.binance.com",

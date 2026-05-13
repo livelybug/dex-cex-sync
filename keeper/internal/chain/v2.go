@@ -2,6 +2,7 @@ package chain
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"fmt"
 	"math/big"
 	"strings"
@@ -19,11 +20,17 @@ type V2Client struct {
 	rpc     *ethclient.Client
 	factory common.Address
 	router  common.Address
+	tx      transactorConfig
 }
 
 // NewV2Client creates a new Uniswap V2 client.
 func NewV2Client(rpc *ethclient.Client, factory, router common.Address) *V2Client {
 	return &V2Client{rpc: rpc, factory: factory, router: router}
+}
+
+// ConfigureTransactor wires the signer used for swap execution.
+func (c *V2Client) ConfigureTransactor(privateKey *ecdsa.PrivateKey, chainID *big.Int) {
+	c.tx.configure(privateKey, chainID)
 }
 
 // PoolVersion returns "v2".
@@ -117,15 +124,17 @@ func (c *V2Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 
 	path := []common.Address{tokenIn, tokenOut}
 	deadline := new(big.Int).SetUint64(0xFFFFFFFFFFFFFFFF)
+	recipient := c.tx.fromAddr
 
 	inputData, err := routerABI.Pack("swapExactTokensForTokens",
-		amountIn, minAmountOut, path, common.Address{}, deadline,
+		amountIn, minAmountOut, path, recipient, deadline,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to pack swapExactTokensForTokens: %w", err)
 	}
 
 	msg := ethereum.CallMsg{
+		From: c.tx.fromAddr,
 		To:   &c.router,
 		Data: inputData,
 	}
@@ -135,11 +144,7 @@ func (c *V2Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		return nil, fmt.Errorf("failed to estimate gas: %w", err)
 	}
 
-	// The caller uses the ABI, gas estimate, and chain ID to build the
-	// signed transaction. Return a placeholder; the calling code constructs
-	// the real transaction using the packed data.
-	_ = gasLimit
-	return nil, fmt.Errorf("ExecuteSwap requires signing; use the ABI and gas estimate to build the transaction")
+	return c.tx.sendTransaction(ctx, c.rpc, c.router, inputData, gasLimit)
 }
 
 // GetPairAddress returns the V2 pair address for two tokens.
@@ -158,7 +163,7 @@ func (c *V2Client) GetPairAddress(ctx context.Context, tokenA, tokenB common.Add
 }
 
 // callContract performs an eth_call for a view function.
-func (c *V2Client) callContract(ctx context.Context, contractAddr common.Address, parsed abi.ABI, method string, result interface{}, args ...interface{}) error {
+func (c *V2Client) callContract(ctx context.Context, contractAddr common.Address, parsed abi.ABI, method string, result any, args ...any) error {
 	data, err := parsed.Pack(method, args...)
 	if err != nil {
 		return fmt.Errorf("failed to pack call data for %s: %w", method, err)
