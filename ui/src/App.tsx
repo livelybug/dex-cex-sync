@@ -4,13 +4,14 @@ import { PairSelector } from './components/PairSelector'
 import { PriceChart } from './components/PriceChart'
 import { Balances } from './components/Balances'
 import { TransactionHistory } from './components/TransactionHistory'
+import { SwapForm } from './components/SwapForm'
 import './App.css'
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-type TabId = 'balances' | 'history'
+type TabId = 'swap' | 'balances' | 'history'
 
 // ---------------------------------------------------------------------------
 // Component
@@ -21,7 +22,7 @@ export default function App() {
     pair: 'BTC-USDT',
     pool: 'v3',
   })
-  const [activeTab, setActiveTab] = useState<TabId>('balances')
+  const [activeTab, setActiveTab] = useState<TabId>('swap')
 
   return (
     <Layout>
@@ -45,6 +46,13 @@ export default function App() {
 
       <div className="tab-bar">
         <button
+          className={`tab-bar__btn ${activeTab === 'swap' ? 'tab-bar__btn--active' : ''}`}
+          onClick={() => setActiveTab('swap')}
+          type="button"
+        >
+          Swap
+        </button>
+        <button
           className={`tab-bar__btn ${activeTab === 'balances' ? 'tab-bar__btn--active' : ''}`}
           onClick={() => setActiveTab('balances')}
           type="button"
@@ -61,7 +69,9 @@ export default function App() {
       </div>
 
       <div className="tab-content">
-        {activeTab === 'balances' ? <Balances /> : <TransactionHistory />}
+        {activeTab === 'swap' && <SwapForm />}
+        {activeTab === 'balances' && <Balances />}
+        {activeTab === 'history' && <TransactionHistory />}
       </div>
     </Layout>
   )
