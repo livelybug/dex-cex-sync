@@ -58,7 +58,7 @@ func (s *Store) QueryPriceHistory(poolAddress, pair string, hours int) ([]PriceS
 	}
 	defer rows.Close()
 
-	var results []PriceSnapshotRow
+	results := make([]PriceSnapshotRow, 0)
 	for rows.Next() {
 		row, err := scanPriceSnapshotRow(rows.Scan)
 		if err != nil {
@@ -89,7 +89,7 @@ func (s *Store) QuerySwapEvents(address string) ([]SwapEventRow, error) {
 	}
 	defer rows.Close()
 
-	var results []SwapEventRow
+	results := make([]SwapEventRow, 0)
 	for rows.Next() {
 		row, err := scanSwapEventRow(rows.Scan)
 		if err != nil {
@@ -111,7 +111,7 @@ func (s *Store) GetUniqueSenders() ([]string, error) {
 	}
 	defer rows.Close()
 
-	var senders []string
+	senders := make([]string, 0)
 	for rows.Next() {
 		var sender string
 		if err := rows.Scan(&sender); err != nil {
@@ -143,7 +143,7 @@ func (s *Store) GetLatestPriceSnapshots() ([]PriceSnapshotRow, error) {
 	}
 	defer rows.Close()
 
-	var results []PriceSnapshotRow
+	results := make([]PriceSnapshotRow, 0)
 	for rows.Next() {
 		row, err := scanPriceSnapshotRow(rows.Scan)
 		if err != nil {

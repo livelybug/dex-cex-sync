@@ -51,13 +51,13 @@ func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 	}
 
 	var slot0Result struct {
-		SqrtPriceX96 *big.Int
-		Tick         *big.Int
-		ObsIndex     uint16
-		ObsCard      uint16
-		ObsCardNext  uint16
-		FeeProto     uint8
-		Unlocked     bool
+		SqrtPriceX96               *big.Int `abi:"sqrtPriceX96"`
+		Tick                       *big.Int `abi:"tick"`
+		ObservationIndex           uint16    `abi:"observationIndex"`
+		ObservationCardinality     uint16    `abi:"observationCardinality"`
+		ObservationCardinalityNext uint16    `abi:"observationCardinalityNext"`
+		FeeProtocol                uint8     `abi:"feeProtocol"`
+		Unlocked                   bool      `abi:"unlocked"`
 	}
 	err = c.callContract(ctx, poolAddress, poolABI, "slot0", &slot0Result)
 	if err != nil {

@@ -62,3 +62,5 @@ coverage/
 coverage.json
 keeper/keeper
 contracts/foundry.lock
+
+temp/
