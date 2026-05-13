@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
+	"log"
 	"math/big"
 	"strings"
 
@@ -75,14 +76,20 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		return nil, fmt.Errorf("V4 GetPoolPrice: no pool key for %s", poolAddress.Hex())
 	}
 
+	log.Printf("V4 GetPoolPrice: pool=%s currency0=%s currency1=%s fee=%d tickSpacing=%d hooks=%s",
+		poolAddress.Hex(), poolKey.Currency0.Hex(), poolKey.Currency1.Hex(),
+		poolKey.Fee.Int64(), poolKey.TickSpacing.Int64(), poolKey.Hooks.Hex())
+
 	slot0Data, err := c.readSlot0ViaExtsload(ctx, poolKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read slot0 for pool %s: %w", poolAddress.Hex(), err)
 	}
 
-// Unpack slot0: bits [0:160]=sqrtPriceX96, [160:184]=tick, [184:208]=protocolFee, [208:232]=lpFee
+	// Unpack slot0: bits [0:160]=sqrtPriceX96, [160:184]=tick, [184:208]=protocolFee, [208:232]=lpFee
 	// All values are packed into a single 256-bit word.
 	data := new(big.Int).SetBytes(slot0Data)
+
+	log.Printf("V4 GetPoolPrice: pool=%s rawSlot0=0x%x", poolAddress.Hex(), data)
 
 	mask160 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 160), big.NewInt(1))
 	mask24 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 24), big.NewInt(1))
@@ -92,8 +99,15 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 	tickU := new(big.Int).And(new(big.Int).Rsh(data, 160), mask24)
 	// Sign-extend int24: if bit 23 is set, fill upper bits with 1s
 	tick := signExtend24Bit(tickU)
+	protocolFee := new(big.Int).And(new(big.Int).Rsh(data, 184), mask24)
+	lpFee := new(big.Int).And(new(big.Int).Rsh(data, 208), mask24)
 
-	_ = tick // available for future use
+	log.Printf("V4 GetPoolPrice: pool=%s sqrtPriceX96=%s tick=%d protocolFee=%d lpFee=%d",
+		poolAddress.Hex(), sqrtPriceX96.String(), tick.Int64(), protocolFee.Int64(), lpFee.Int64())
+
+	if sqrtPriceX96.Sign() == 0 {
+		log.Printf("V4 GetPoolPrice: WARN pool=%s sqrtPriceX96 is ZERO — pool may not be initialized or slot computation is wrong", poolAddress.Hex())
+	}
 
 	sqrtPriceX96Float := new(big.Float).SetInt(sqrtPriceX96)
 	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
@@ -108,11 +122,22 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		price1Per0 = big.NewFloat(0)
 	}
 
+	p0Str, _ := price0Per1.Float64()
+	p1Str, _ := price1Per0.Float64()
+	log.Printf("V4 GetPoolPrice: pool=%s price0Per1=%.10f price1Per0=%.10f (token0=%s token1=%s)",
+		poolAddress.Hex(), p0Str, p1Str, poolKey.Currency0.Hex(), poolKey.Currency1.Hex())
+
+	// V4 requires currency0 < currency1. Sort to get actual on-chain token ordering.
+	sorted0, sorted1 := poolKey.Currency0, poolKey.Currency1
+	if sorted0.Hex() > sorted1.Hex() {
+		sorted0, sorted1 = sorted1, sorted0
+	}
+
 	return &PoolPrice{
 		PoolAddress: poolAddress,
 		Version:     VersionV4,
-		Token0:      poolKey.Currency0,
-		Token1:      poolKey.Currency1,
+		Token0:      sorted0,
+		Token1:      sorted1,
 		Price0Per1:  price0Per1,
 		Price1Per0:  price1Per0,
 	}, nil
@@ -136,11 +161,15 @@ func signExtend24Bit(val *big.Int) *big.Int {
 func (c *V4Client) readSlot0ViaExtsload(ctx context.Context, poolKey V4PoolKey) ([]byte, error) {
 	// Step 1: Compute poolId = keccak256(abi.encode(poolKey))
 	poolId := computePoolID(poolKey)
+	log.Printf("V4 extsload: poolId=%s (c0=%s c1=%s fee=%s ts=%s hooks=%s)",
+		poolId.Hex(), poolKey.Currency0.Hex(), poolKey.Currency1.Hex(),
+		poolKey.Fee.String(), poolKey.TickSpacing.String(), poolKey.Hooks.Hex())
 
 	// Step 2: Compute stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT))
 	// POOLS_SLOT = bytes32(uint256(6))
 	poolsSlot := common.BytesToHash(common.LeftPadBytes(big.NewInt(6).Bytes(), 32))
 	stateSlot := crypto.Keccak256Hash(append(poolId.Bytes(), poolsSlot.Bytes()...))
+	log.Printf("V4 extsload: poolsSlot=%s stateSlot=%s", poolsSlot.Hex(), stateSlot.Hex())
 
 	// Step 3: Call extsload(stateSlot) on PoolManager
 	extsloadABI := `[{"inputs":[{"internalType":"bytes32","name":"slot","type":"bytes32"}],"name":"extsload","outputs":[{"internalType":"bytes32","name":"","type":"bytes32"}],"stateMutability":"view","type":"function"}]`

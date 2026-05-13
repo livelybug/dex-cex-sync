@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
+	"log"
 	"math/big"
 	"strings"
 
@@ -64,16 +65,27 @@ func (c *V2Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		return nil, fmt.Errorf("failed to get token1: %w", err)
 	}
 
+	log.Printf("V2 GetPoolPrice: pool=%s token0=%s token1=%s reserve0=%s reserve1=%s",
+		poolAddress.Hex(), token0.Hex(), token1.Hex(),
+		result.Reserve0.String(), result.Reserve1.String())
+
 	r0 := new(big.Float).SetInt(result.Reserve0)
 	r1 := new(big.Float).SetInt(result.Reserve1)
+
+	price0Per1 := new(big.Float).Quo(r1, r0)
+	price1Per0 := new(big.Float).Quo(r0, r1)
+
+	p0f, _ := price0Per1.Float64()
+	p1f, _ := price1Per0.Float64()
+	log.Printf("V2 GetPoolPrice: pool=%s price0Per1=%.10f price1Per0=%.10f", poolAddress.Hex(), p0f, p1f)
 
 	price := &PoolPrice{
 		PoolAddress: poolAddress,
 		Version:     VersionV2,
 		Token0:      token0,
 		Token1:      token1,
-		Price0Per1:  new(big.Float).Quo(r1, r0),
-		Price1Per0:  new(big.Float).Quo(r0, r1),
+		Price0Per1:  price0Per1,
+		Price1Per0:  price1Per0,
 	}
 
 	return price, nil

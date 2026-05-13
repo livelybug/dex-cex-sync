@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -50,15 +51,18 @@ func WriteSnapshots(ctx context.Context, store *db.Store, poolPrices map[string]
 		var binancePrice float64
 		var deviation float64
 
-		if cfg.IsDerived {
+if cfg.IsDerived {
 			derivedPrice, err := DerivedPrice(
 				binancePrices["ETHUSDT"],
 				binancePrices["BTCUSDT"],
 				poolPrice.Token0,
 				poolPrice.Token1,
+				cfg.BaseToken,
+				cfg.QuoteToken,
 			)
 			if err != nil {
-				binancePrice = derivedPrice
+				log.Printf("WARN: derived price calc for %s: %v", cfg.Address, err)
+				continue
 			}
 			binancePrice = derivedPrice
 			chainPrice = poolPriceToFloat(poolPrice, cfg)
@@ -102,16 +106,17 @@ func WriteSnapshots(ctx context.Context, store *db.Store, poolPrices map[string]
 	return nil
 }
 
-// poolPriceToFloat converts a PoolPrice struct to a single float64 price.
-// For BTC/USDT and ETH/USDT pairs, it returns the price of base token
-// in terms of quote token (how much USDT per BTC or ETH).
+// poolPriceToFloat converts a PoolPrice to a single float64 price.
+// baseToken==token0 → price0Per1; otherwise → price1Per0.
 func poolPriceToFloat(pp *chain.PoolPrice, cfg PoolConfig) float64 {
-	// If base token is token0, the price is Price0Per1 (how many token1 per 1 token0)
-	// Since both tokens have 18 decimals, Price0Per1 is the direct price.
+	log.Printf("snapshot poolPriceToFloat: pair=%s token0=%s token1=%s baseToken=%s",
+		cfg.Pair, pp.Token0.Hex(), pp.Token1.Hex(), cfg.BaseToken.Hex())
 	if pp.Token0 == cfg.BaseToken {
 		price, _ := pp.Price0Per1.Float64()
+		log.Printf("snapshot poolPriceToFloat: pair=%s baseToken==token0 → price0Per1=%.10f", cfg.Pair, price)
 		return price
 	}
 	price, _ := pp.Price1Per0.Float64()
+	log.Printf("snapshot poolPriceToFloat: pair=%s baseToken!=token0 → price1Per0=%.10f", cfg.Pair, price)
 	return price
 }

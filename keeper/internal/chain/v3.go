@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
+	"log"
 	"math/big"
 	"strings"
 
@@ -72,6 +73,10 @@ func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		return nil, fmt.Errorf("failed to get token1: %w", err)
 	}
 
+	log.Printf("V3 GetPoolPrice: pool=%s sqrtPriceX96=%s tick=%d token0=%s token1=%s",
+		poolAddress.Hex(), slot0Result.SqrtPriceX96.String(), slot0Result.Tick.Int64(),
+		token0Addr.Hex(), token1Addr.Hex())
+
 	// V3 price = (sqrtPriceX96 / 2^96)^2
 	// price = token1 per token0
 	sqrtPriceX96 := new(big.Float).SetInt(slot0Result.SqrtPriceX96)
@@ -86,6 +91,10 @@ func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 	} else {
 		price1Per0 = big.NewFloat(0)
 	}
+
+	p0f, _ := price0Per1.Float64()
+	p1f, _ := price1Per0.Float64()
+	log.Printf("V3 GetPoolPrice: pool=%s price0Per1=%.10f price1Per0=%.10f", poolAddress.Hex(), p0f, p1f)
 
 	return &PoolPrice{
 		PoolAddress: poolAddress,

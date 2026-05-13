@@ -94,50 +94,69 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 	btcAddr := common.HexToAddress(cfg.Tokens.BTCBeta)
 	usdtAddr := common.HexToAddress(cfg.Tokens.USDTBeta)
 
+	ethAddr := common.HexToAddress(cfg.Tokens.ETHBeta)
+
+	// pairBaseQuote maps pair names to their (baseToken, quoteToken) addresses.
+	// Base token is the numerator in the price (e.g., BTC/USDT means 1 BTC = X USDT).
+	pairBaseQuote := map[string][2]common.Address{
+		"btc_usdt": {btcAddr, usdtAddr},
+		"eth_usdt": {ethAddr, usdtAddr},
+		"eth_btc":  {ethAddr, btcAddr},
+	}
+
 	for _, client := range clients {
 		switch client.PoolVersion() {
 		case chain.VersionV2:
 			for pair, addr := range cfg.UniswapV2.Pools {
+				bq, ok := pairBaseQuote[pair]
+				if !ok {
+					log.Printf("WARN: unknown V2 pair %q, skipping", pair)
+					continue
+				}
 				pools = append(pools, PoolEntry{
-					Address:    addr,
-					Version:    chain.VersionV2,
-					Pair:       pair,
-					BaseToken:  btcAddr,
-					QuoteToken: usdtAddr,
+					Address:     addr,
+					Version:     chain.VersionV2,
+					Pair:        pair,
+					BaseToken:   bq[0],
+					QuoteToken:  bq[1],
 					IsDerived:   pair == "eth_btc",
 					DerivedFrom: "ETHUSDT,BTCUSDT",
-					Client:     client,
+					Client:      client,
 				})
 			}
 		case chain.VersionV3:
 			for pair, addr := range cfg.UniswapV3.Pools {
+				bq, ok := pairBaseQuote[pair]
+				if !ok {
+					log.Printf("WARN: unknown V3 pair %q, skipping", pair)
+					continue
+				}
 				pools = append(pools, PoolEntry{
-					Address:    addr,
-					Version:    chain.VersionV3,
-					Pair:       pair,
-					BaseToken:  btcAddr,
-					QuoteToken: usdtAddr,
-					IsDerived:  pair == "eth_btc",
+					Address:     addr,
+					Version:     chain.VersionV3,
+					Pair:        pair,
+					BaseToken:   bq[0],
+					QuoteToken:  bq[1],
+					IsDerived:   pair == "eth_btc",
 					DerivedFrom: "ETHUSDT,BTCUSDT",
-					Client:     client,
+					Client:      client,
 				})
 			}
 		case chain.VersionV4:
 			for pair, pc := range cfg.UniswapV4.Pools {
 				poolID := deriveV4PoolIDFromConfig(pc)
-				currency0 := common.HexToAddress(pc.Currency0)
-				currency1 := common.HexToAddress(pc.Currency1)
-				derived := false
-				if pair == "eth_btc" {
-					derived = true
+				bq, ok := pairBaseQuote[pair]
+				if !ok {
+					log.Printf("WARN: unknown V4 pair %q, skipping", pair)
+					continue
 				}
 				pools = append(pools, PoolEntry{
-					Address:      poolID.Hex(),
+					Address:     poolID.Hex(),
 					Version:     chain.VersionV4,
 					Pair:        pair,
-					BaseToken:    currency0,
-					QuoteToken:   currency1,
-					IsDerived:   derived,
+					BaseToken:   bq[0],
+					QuoteToken:  bq[1],
+					IsDerived:   pair == "eth_btc",
 					DerivedFrom: "ETHUSDT,BTCUSDT",
 					Client:      client,
 				})
@@ -234,26 +253,38 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 
 		pp, err := pool.Client.GetPoolPrice(ctx, common.HexToAddress(pool.Address))
 		if err != nil {
-			log.Printf("WARN: get pool price %s: %v", pool.Address, err)
+			log.Printf("WARN: get pool price %s (%s v%s): %v", pool.Pair, pool.Address, pool.Version, err)
 			continue
 		}
 		poolPrices[pool.Address] = pp
 
+		chainPrice := poolPriceToFloat(pp, pool)
+		log.Printf("price debug: pair=%s version=%s pool=%s token0=%s token1=%s baseToken=%s chainPrice=%.10f price0Per1=%.10f price1Per0=%.10f",
+			pool.Pair, pool.Version, pool.Address,
+			pp.Token0.Hex(), pp.Token1.Hex(), pool.BaseToken.Hex(),
+			chainPrice,
+			func() float64 { f, _ := pp.Price0Per1.Float64(); return f }(),
+			func() float64 { f, _ := pp.Price1Per0.Float64(); return f }(),
+		)
+
 		// Calculate deviation
 		var deviation float64
-		if pool.IsDerived {
+if pool.IsDerived {
 			derivedPrice, err := monitor.DerivedPrice(
 				binancePrices["ETHUSDT"],
 				binancePrices["BTCUSDT"],
 				pp.Token0,
 				pp.Token1,
+				pool.BaseToken,
+				pool.QuoteToken,
 			)
 			if err != nil {
 				log.Printf("WARN: derived price calc for %s: %v", pool.Address, err)
 				continue
 			}
-			chainPrice := poolPriceToFloat(pp, pool)
 			deviation = monitor.CalculateDeviation(chainPrice, derivedPrice)
+			log.Printf("deviation debug: pair=%s version=%s isDerived=true ethUSDT=%.2f btcUSDT=%.2f derivedRef=%.10f chainPrice=%.10f deviation=%.6f%%",
+				pool.Pair, pool.Version, binancePrices["ETHUSDT"], binancePrices["BTCUSDT"], derivedPrice, chainPrice, deviation*100)
 		} else {
 			binanceSymbol, ok := binancePairMap[pool.Pair]
 			if !ok {
@@ -265,8 +296,9 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 				log.Printf("WARN: no Binance price for symbol %s", binanceSymbol)
 				continue
 			}
-			chainPrice := poolPriceToFloat(pp, pool)
 			deviation = monitor.CalculateDeviation(chainPrice, binancePrice)
+			log.Printf("deviation debug: pair=%s version=%s binanceSymbol=%s binancePrice=%.10f chainPrice=%.10f deviation=%.6f%% baseToken=%s",
+				pool.Pair, pool.Version, binanceSymbol, binancePrice, chainPrice, deviation*100, pool.BaseToken.Hex())
 		}
 
 		snapshotConfigs = append(snapshotConfigs, monitor.PoolConfig{
@@ -294,16 +326,19 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 		reserveLimit := computeReserveLimit(pp, tokenIn, pool)
 
 		// Compute target price
-		var targetPrice float64
+var targetPrice float64
 		if pool.IsDerived {
 			targetPrice, _ = monitor.DerivedPrice(
 				binancePrices["ETHUSDT"],
 				binancePrices["BTCUSDT"],
 				pp.Token0,
 				pp.Token1,
+				pool.BaseToken,
+				pool.QuoteToken,
 			)
 		} else {
-			targetPrice = binancePrices[pool.Pair]
+			symbol := binancePairMap[pool.Pair]
+			targetPrice = binancePrices[symbol]
 		}
 
 		// Search for optimal amount
@@ -368,7 +403,18 @@ func (k *Keeper) fetchBinancePrices(ctx context.Context) (map[string]float64, er
 		prices[symbol] = price
 		lower := strings.ToLower(symbol)
 		prices[lower[:3]+"_"+lower[3:]] = price
+		log.Printf("binance price: %s=%.2f", symbol, price)
 	}
+
+	ethbtc, err := k.binance.FetchPrice(ctx, "ETHBTC")
+	if err != nil {
+		log.Printf("WARN: failed to fetch ETHBTC from Binance: %v (derived pair will use calculated ratio)", err)
+	} else {
+		prices["ETHBTC"] = ethbtc
+		log.Printf("binance price: ETHBTC=%.8f", ethbtc)
+	}
+
+	log.Printf("binance prices map: %+v", prices)
 
 	return prices, nil
 }
@@ -439,9 +485,11 @@ func (k *Keeper) shouldCrash() bool {
 func poolPriceToFloat(pp *chain.PoolPrice, pool PoolEntry) float64 {
 	if pp.Token0 == pool.BaseToken {
 		f, _ := pp.Price0Per1.Float64()
+		log.Printf("poolPriceToFloat: pair=%s baseToken=%s==token0 → using price0Per1=%.10f", pool.Pair, pool.BaseToken.Hex(), f)
 		return f
 	}
 	f, _ := pp.Price1Per0.Float64()
+	log.Printf("poolPriceToFloat: pair=%s baseToken=%s!=token0(%s) → using price1Per0=%.10f", pool.Pair, pool.BaseToken.Hex(), pp.Token0.Hex(), f)
 	return f
 }
 
