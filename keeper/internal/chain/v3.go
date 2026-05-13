@@ -151,6 +151,17 @@ func (c *V3Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 	}, nil
 }
 
+// Uniswap sqrt price limit constants.
+// sqrtPriceLimitX96=0 always reverts. Use MIN+1 for zeroForOne, MAX-1 for !zeroForOne.
+const MinSqrtRatioPlusOne = 4295128739 // MIN_SQRT_RATIO + 1
+
+// maxSqrtRatioMinusOne returns MAX_SQRT_RATIO - 1 as a big.Int.
+func maxSqrtRatioMinusOne() *big.Int {
+	// MAX_SQRT_RATIO = 2^160 - 1
+	maxSqrtRatio := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 160), big.NewInt(1))
+	return new(big.Int).Sub(maxSqrtRatio, big.NewInt(1))
+}
+
 // ExecuteSwap sends a swap transaction through the V3 SwapRouter.
 func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int, minAmountOut *big.Int) (*types.Transaction, error) {
 	poolABI, err := abi.JSON(strings.NewReader(v3PoolABI))
@@ -168,6 +179,19 @@ func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		return nil, fmt.Errorf("failed to parse SwapRouter ABI: %w", err)
 	}
 
+	// poolTokenOutAndFee already read token0/token1; determine zeroForOne for price limit.
+	var token0Addr common.Address
+	if err := c.callContract(ctx, poolAddress, poolABI, "token0", &token0Addr); err != nil {
+		return nil, fmt.Errorf("failed to get token0 for pool: %w", err)
+	}
+
+	var sqrtPriceLimitX96 *big.Int
+	if tokenIn == token0Addr {
+		sqrtPriceLimitX96 = big.NewInt(MinSqrtRatioPlusOne)
+	} else {
+		sqrtPriceLimitX96 = maxSqrtRatioMinusOne()
+	}
+
 	swapParams := struct {
 		TokenIn           common.Address
 		TokenOut          common.Address
@@ -183,7 +207,7 @@ func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		Recipient:         c.tx.fromAddr,
 		AmountIn:          amountIn,
 		AmountOutMinimum:  minAmountOut,
-		SqrtPriceLimitX96: big.NewInt(0),
+		SqrtPriceLimitX96: sqrtPriceLimitX96,
 	}
 
 	inputData, err := routerABI.Pack("exactInputSingle", swapParams)

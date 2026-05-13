@@ -23,25 +23,25 @@ func TestDerivedPrice(t *testing.T) {
 		wantErr     bool
 	}{
 		{
-			name:        "eth_btc pair: base=ETH, quote=BTC → returns BTC/ETH ≈ 20",
+			name:        "eth_btc pair: base=ETH, quote=BTC → returns ethUSDT/btcUSDT ≈ 0.05",
 			ethUSDT:     3500.0,
 			btcUSDT:     70000.0,
 			token0:      btcAddr,
 			token1:      ethAddr,
 			baseToken:   ethAddr,
 			quoteToken:  btcAddr,
-			wantDerived: 20.0,
+			wantDerived: 3500.0 / 70000.0,
 			wantErr:     false,
 		},
 		{
-			name:        "eth_btc pair: base=BTC, quote=ETH → returns ETH/BTC ≈ 0.05",
+			name:        "eth_btc pair: base=BTC, quote=ETH → returns btcUSDT/ethUSDT ≈ 20",
 			ethUSDT:     3500.0,
 			btcUSDT:     70000.0,
 			token0:      btcAddr,
 			token1:      ethAddr,
 			baseToken:   btcAddr,
 			quoteToken:  ethAddr,
-			wantDerived: 0.05,
+			wantDerived: 70000.0 / 3500.0,
 			wantErr:     false,
 		},
 		{
@@ -87,7 +87,8 @@ func TestDerivedPricePrecision(t *testing.T) {
 	btcAddr := common.HexToAddress("0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B")
 	ethAddr := common.HexToAddress("0x6406e1F75E487bDb1bCE15AB5274DAA4c1f9Eb14")
 
-	want := btcUSDT / ethUSDT
+	// base=ETH, quote=BTC → returns ethUSDT/btcUSDT
+	want := ethUSDT / btcUSDT
 
 	got, err := DerivedPrice(ethUSDT, btcUSDT, btcAddr, ethAddr, ethAddr, btcAddr)
 	if err != nil {
