@@ -70,13 +70,13 @@ func DefaultConfig() *Config {
 
 // Load reads configuration from a JSON file. If path is empty, the
 // CONFIG_PATH environment variable is used. If that is also empty,
-// defaults to "config/config.json".
+// defaults to "../deploy/config.json" (local dev from keeper/ dir).
 func Load(path string) (*Config, error) {
 	if path == "" {
 		path = os.Getenv("CONFIG_PATH")
 	}
 	if path == "" {
-		path = "config/config.json"
+		path = "../deploy/config.json"
 	}
 
 	data, err := os.ReadFile(path)
@@ -97,6 +97,9 @@ func Load(path string) (*Config, error) {
 	}
 	if v := os.Getenv("PRIVATE_KEY"); v != "" {
 		cfg.PrivateKey = v
+	}
+	if v := os.Getenv("SQLITE_PATH"); v != "" {
+		cfg.SQLitePath = v
 	}
 
 	if err := cfg.validate(); err != nil {

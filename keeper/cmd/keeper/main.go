@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -50,7 +51,11 @@ func main() {
 	log.Println("Connected to Sepolia RPC")
 
 	// Parse private key for keeper operations.
-	privateKey, err := crypto.HexToECDSA(cfg.PrivateKey[2:])
+	pkHex := cfg.PrivateKey
+	if strings.HasPrefix(pkHex, "0x") || strings.HasPrefix(pkHex, "0X") {
+		pkHex = pkHex[2:]
+	}
+	privateKey, err := crypto.HexToECDSA(pkHex)
 	if err != nil {
 		log.Fatalf("Failed to parse private key: %v", err)
 	}

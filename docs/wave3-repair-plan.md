@@ -33,7 +33,7 @@ Phase 3:            集成验证，修复问题
 | 步骤 | 文件 | 内容 |
 |------|------|------|
 | A.1 | `keeper/internal/config/config.go` | 新增 `V4PoolConfig` struct（pool_id/fee/tick_spacing/hooks），更新 `V4Config.Pools` 类型 |
-| A.2 | `keeper/config/config.json` | V4 pools 增加 fee/tick_spacing/hooks 字段 |
+| A.2 | `deploy/config.json` | V4 pools 增加 fee/tick_spacing/hooks 字段 |
 | A.3 | `keeper/internal/chain/v4.go` | 新增 `tx transactorConfig` 字段 + `ConfigureTransactor` 方法 |
 | A.4 | `keeper/internal/chain/v4.go` | 实现 `GetPoolPrice`：调用 PoolManager.getSlot0(poolKey) → sqrtPriceX96 → 计算价格 |
 | A.5 | `keeper/internal/chain/v4.go` | 实现 `QuoteSwap`：调用 Quoter.quoteExactInputSingle(poolKey, amountIn, zeroForOne) |
@@ -108,7 +108,7 @@ Phase 3:            集成验证，修复问题
 |------|-----|------|
 | `keeper/internal/chain/v4.go` | A | 实现全部 3 个方法 + ConfigureTransactor |
 | `keeper/internal/config/config.go` | A | 新增 V4PoolConfig struct |
-| `keeper/config/config.json` | A | V4 pool 字段扩展 |
+| `deploy/config.json` | A | V4 pool 字段扩展 |
 | `keeper/cmd/keeper/main.go` | A | V4 poolKey 构建 |
 | `keeper/internal/keeper/keeper.go` | A | V4 case 适配 |
 | `keeper/internal/chain/execute_test.go` | A | TestV4ExecuteSwap |

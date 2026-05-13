@@ -56,7 +56,7 @@ npx hardhat run scripts/deploy.ts --network sepolia
 After deployment, copy the generated `contracts.json` (found in `contracts/deploy/contracts.json`) to the `deploy/` directory if it hasn't been updated automatically.
 
 ### 4. Configure the Keeper
-Ensure `keeper/config/config.json` contains the correct contract addresses exported from the deployment step.
+Ensure `deploy/config.json` contains the correct contract addresses exported from the deployment step.
 
 ### 5. Launch with Docker Compose
 ```bash
@@ -75,7 +75,7 @@ Open your browser and navigate to:
 - `SEPOLIA_WS_URL`: WebSocket endpoint for real-time block monitoring.
 - `PRIVATE_KEY`: The key used by the Keeper bot to sign corrective transactions.
 
-### Keeper Configuration (keeper/config/config.json)
+### Keeper Configuration (deploy/config.json)
 This file maps token symbols and Uniswap versions to their respective contract addresses. It is critical for the bot's ability to locate pools and execute swaps.
 
 ### Data Persistence
@@ -111,13 +111,31 @@ npx hardhat test # Run Hardhat tests
 forge test       # Run Foundry tests
 ```
 
-### Keeper Bot
+### Local Development (Recommended)
+
+Use the provided startup scripts (run in separate terminals):
+
 ```bash
-cd keeper
-go run cmd/keeper/main.go
+# Terminal 1 — Keeper Bot
+./scripts/start-local.sh
+
+# Terminal 2 — Web UI
+./scripts/start-ui.sh
 ```
 
-### Web UI
+### Manual Start
+
+If startup scripts don't work
+
+#### Keeper Bot
+```bash
+cd keeper
+source ../deploy/.env
+export SEPOLIA_RPC_URL SEPOLIA_WS_URL PRIVATE_KEY
+CONFIG_PATH=../deploy/config.json SQLITE_PATH=keeper/data/keeper.db go run ./cmd/keeper
+```
+
+#### Web UI
 ```bash
 cd ui
 npm install

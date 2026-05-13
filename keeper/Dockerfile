@@ -25,7 +25,8 @@ ENV SQLITE_PATH=/data/keeper.db
 RUN mkdir -p /app/config /data
 
 COPY --from=builder /app/keeper /app/keeper
-COPY --from=builder /app/config/config.json /app/config/config.json
+# config.json is provided via volume mount at runtime
+# (see deploy/docker-compose.yml)
 
 EXPOSE 8080
 
