@@ -100,7 +100,7 @@ func main() {
 		log.Println("V3 chain client initialized")
 	}
 
-	if cfg.UniswapV4.PoolManager != "" {
+	if cfg.UniswapV4.PoolManager != "" && cfg.UniswapV4.SwapRouter != "" {
 		v4PoolKeys := make(map[common.Address]chain.V4PoolKey)
 		for name, pc := range cfg.UniswapV4.Pools {
 			poolID := deriveV4PoolID(pc)
@@ -115,15 +115,29 @@ func main() {
 				name, poolID.Hex(), pc.Currency0, pc.Currency1, pc.Fee, pc.TickSpacing)
 		}
 
+		swapRouterAddr := common.HexToAddress(cfg.UniswapV4.SwapRouter)
 		v4Client := chain.NewV4Client(
 			rpcClient,
 			common.HexToAddress(cfg.UniswapV4.PoolManager),
 			common.HexToAddress(cfg.UniswapV4.Quoter),
-			common.HexToAddress(cfg.UniswapV4.SwapRouter),
+			swapRouterAddr,
 			v4PoolKeys,
 		)
 		chainClients = append(chainClients, v4Client)
 		log.Println("V4 chain client initialized")
+
+		tokenAddrs := []common.Address{
+			common.HexToAddress(cfg.Tokens.BTCBeta),
+			common.HexToAddress(cfg.Tokens.ETHBeta),
+			common.HexToAddress(cfg.Tokens.USDTBeta),
+		}
+		chainID, err := rpcClient.ChainID(context.Background())
+		if err != nil {
+			log.Fatalf("Failed to get chain ID: %v", err)
+		}
+		if err := chain.ApproveTokensForV4(context.Background(), rpcClient, tokenAddrs, swapRouterAddr, privateKey, chainID); err != nil {
+			log.Printf("WARN: V4SwapRouter token approvals had errors: %v", err)
+		}
 	}
 
 	log.Printf("Initialized %d chain client(s)", len(chainClients))

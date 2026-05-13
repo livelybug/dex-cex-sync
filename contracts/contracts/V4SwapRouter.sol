@@ -34,15 +34,9 @@ interface IV4PoolManager {
 
 /// @title V4 Swap Router
 /// @notice Executes swaps on V4 PoolManager via the unlock/settle/take callback pattern.
-/// Keeper EOA calls executeSwap(), which unlocks PoolManager, swaps in the callback,
-/// then settles/takes to resolve all deltas.
-///
-/// BalanceDelta is a packed int256: upper 128 bits = amount0, lower 128 bits = amount1.
-/// Negative = user owes (debit), Positive = user receives (credit).
-/// After swap: settle debits (input currency), take credits (output currency).
 contract V4SwapRouter {
     IV4PoolManager public immutable poolManager;
-    address public immutable owner;
+    address public owner;
 
     int256 private constant INT128_MASK = 0xffffffffffffffffffffffffffffffff;
 
@@ -62,6 +56,12 @@ contract V4SwapRouter {
     constructor(address _poolManager) {
         poolManager = IV4PoolManager(_poolManager);
         owner = msg.sender;
+    }
+
+    function transferOwnership(address newOwner) external {
+        require(msg.sender == owner, "only owner");
+        require(newOwner != address(0), "zero address");
+        owner = newOwner;
     }
 
     /// @notice Execute a swap on V4 PoolManager. Only owner (Keeper) can call.
@@ -160,10 +160,8 @@ contract V4SwapRouter {
     /// @notice Settle a currency debit (tokens we owe to PoolManager).
     function _settleCurrency(address currency, uint256 amount) internal {
         if (currency == address(0)) {
-            // Native ETH: send with the settle call
             poolManager.settle{value: amount}();
         } else {
-            // ERC20: transfer from owner → this contract, approve poolManager, then settle
             IERC20(currency).transferFrom(owner, address(this), amount);
             IERC20(currency).approve(address(poolManager), amount);
             poolManager.settle();
