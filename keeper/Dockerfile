@@ -1,10 +1,14 @@
 FROM golang:1.22-alpine AS builder
 
+ENV GOPROXY=https://goproxy.cn,direct
+
 WORKDIR /app
 
-COPY keeper/ ./
+COPY keeper/go.mod keeper/go.sum ./
+RUN go mod download
 
-RUN go mod download && go build -o /app/keeper ./cmd/keeper
+COPY keeper/ ./
+RUN go build -o /app/keeper ./cmd/keeper
 
 FROM alpine:3.20
 
