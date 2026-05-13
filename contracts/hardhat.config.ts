@@ -16,6 +16,15 @@ const config: HardhatUserConfig = {
       url: process.env.SEPOLIA_RPC_URL || "",
       accounts: process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : [],
     },
+    hardhat: {
+      forking: {
+        url: process.env.SEPOLIA_RPC_URL || "",
+        blockNumber: process.env.FORK_BLOCK_NUMBER
+          ? parseInt(process.env.FORK_BLOCK_NUMBER)
+          : undefined,
+      },
+      chainId: 11155111,
+    },
   },
 };
 

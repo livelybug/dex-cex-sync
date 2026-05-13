@@ -183,6 +183,64 @@ func TestV3ExecuteSwapConfiguredTransactorSendsSignedTransaction(t *testing.T) {
 	}
 }
 
+func TestV4ExecuteSwapConfiguredTransactorSendsSignedTransaction(t *testing.T) {
+	poolManager := common.HexToAddress("0x00000000000000000000000000000000000000e8")
+	quoter := common.HexToAddress("0x00000000000000000000000000000000000000e9")
+	poolID := common.HexToAddress("0x00000000000000000000000000000000000000f0")
+	tokenIn := common.HexToAddress("0x00000000000000000000000000000000000000f6")
+	tokenOut := common.HexToAddress("0x0000000000000000000000000000000000000017")
+
+	rpcAPI := &executeSwapRPC{
+		t:        t,
+		token0:   tokenIn,
+		token1:   tokenOut,
+		gasLimit: 26000,
+		nonce:    13,
+	}
+	rpcClient := newRPCBackedEthClient(t, rpcAPI)
+
+	privateKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	poolKeys := map[common.Address]V4PoolKey{
+		poolID: {
+			Currency0:   tokenIn,
+			Currency1:   tokenOut,
+			Fee:         big.NewInt(3000),
+			TickSpacing: big.NewInt(60),
+			Hooks:       common.Address{},
+		},
+	}
+
+	client := NewV4Client(rpcClient, poolManager, quoter, poolKeys)
+	client.ConfigureTransactor(privateKey, big.NewInt(11155111))
+
+	tx, err := client.ExecuteSwap(context.Background(), poolID, tokenIn, tokenAmount(1), tokenAmount(2))
+	if err != nil {
+		t.Fatalf("ExecuteSwap() error = %v", err)
+	}
+	if tx == nil {
+		t.Fatal("ExecuteSwap() returned nil tx")
+	}
+	if rpcAPI.sentTx == nil {
+		t.Fatal("expected raw transaction to be sent")
+	}
+	if tx.Hash() != rpcAPI.sentTx.Hash() {
+		t.Fatalf("tx hash = %s, want %s", tx.Hash().Hex(), rpcAPI.sentTx.Hash().Hex())
+	}
+	if got := rpcAPI.sentTx.Nonce(); got != rpcAPI.nonce {
+		t.Fatalf("nonce = %d, want %d", got, rpcAPI.nonce)
+	}
+	if to := rpcAPI.sentTx.To(); to == nil || *to != poolManager {
+		t.Fatalf("tx.To = %v, want %s", to, poolManager.Hex())
+	}
+	if rpcAPI.sentTx.ChainId().Cmp(big.NewInt(11155111)) != 0 {
+		t.Fatalf("chain id = %s, want 11155111", rpcAPI.sentTx.ChainId())
+	}
+}
+
 func newRPCBackedEthClient(t *testing.T, api *executeSwapRPC) *ethclient.Client {
 	t.Helper()
 

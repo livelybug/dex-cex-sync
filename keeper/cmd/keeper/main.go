@@ -56,7 +56,7 @@ func main() {
 	}
 
 	const ethUnits = 18
-	minSepoliaETHWei := new(big.Int).Exp(big.NewInt(10), big.NewInt(ethUnits-1), nil)
+	minSepoliaETHWei := new(big.Int).Exp(big.NewInt(10), big.NewInt(ethUnits-2), nil) // 0.01 ETH, relaxed for testnet
 
 	keeperAddr := common.HexToAddress(cfg.KeeperAddress)
 	balance, err := rpcClient.BalanceAt(context.Background(), keeperAddr, nil)
@@ -96,10 +96,25 @@ func main() {
 	}
 
 	if cfg.UniswapV4.PoolManager != "" {
+		v4PoolKeys := make(map[common.Address]chain.V4PoolKey)
+		for name, pc := range cfg.UniswapV4.Pools {
+			poolID := deriveV4PoolID(pc)
+			v4PoolKeys[poolID] = chain.V4PoolKey{
+				Currency0:   common.HexToAddress(pc.Currency0),
+				Currency1:   common.HexToAddress(pc.Currency1),
+				Fee:         big.NewInt(int64(pc.Fee)),
+				TickSpacing: big.NewInt(int64(pc.TickSpacing)),
+				Hooks:       common.HexToAddress(pc.Hooks),
+			}
+			log.Printf("V4 pool %s: id=%s currency0=%s currency1=%s fee=%d tickSpacing=%d",
+				name, poolID.Hex(), pc.Currency0, pc.Currency1, pc.Fee, pc.TickSpacing)
+		}
+
 		v4Client := chain.NewV4Client(
 			rpcClient,
 			common.HexToAddress(cfg.UniswapV4.PoolManager),
 			common.HexToAddress(cfg.UniswapV4.Quoter),
+			v4PoolKeys,
 		)
 		chainClients = append(chainClients, v4Client)
 		log.Println("V4 chain client initialized")
@@ -141,8 +156,8 @@ func main() {
 	for name, addr := range cfg.UniswapV3.Pools {
 		log.Printf("  V3 %s: %s", name, addr)
 	}
-	for name, addr := range cfg.UniswapV4.Pools {
-		log.Printf("  V4 %s: %s", name, addr)
+	for name, pc := range cfg.UniswapV4.Pools {
+		log.Printf("  V4 %s: id=%s currency0=%s currency1=%s fee=%d", name, deriveV4PoolID(pc).Hex(), pc.Currency0, pc.Currency1, pc.Fee)
 	}
 	log.Println("---------------------------")
 
@@ -181,4 +196,16 @@ func main() {
 
 	log.Println("Keeper stopped.")
 	fmt.Println("dex-cex-sync keeper exited.")
+}
+
+// deriveV4PoolID computes the V4 pool ID as keccak256(abi.encode(PoolKey))[12:].
+func deriveV4PoolID(pc config.V4PoolConfig) common.Address {
+	data := make([]byte, 0, 32*5)
+	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Currency0).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Currency1).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(big.NewInt(int64(pc.Fee)).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(big.NewInt(int64(pc.TickSpacing)).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Hooks).Bytes(), 32)...)
+	hash := crypto.Keccak256Hash(data)
+	return common.BytesToAddress(hash[12:])
 }
