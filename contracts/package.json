@@ -5,7 +5,13 @@
   "scripts": {
     "compile": "hardhat compile",
     "test": "hardhat test",
-    "deploy": "hardhat run scripts/deploy.ts --network sepolia"
+    "deploy": "hardhat run scripts/deploy.ts --network sepolia",
+    "deploy-pools": "hardhat run scripts/deploy-pools.ts --network sepolia",
+    "distribute": "hardhat run scripts/distribute-tokens.ts --network sepolia",
+    "export-config": "hardhat run scripts/export-config.ts --network sepolia",
+    "export-keeper-config": "hardhat run scripts/export-keeper-config.ts --network sepolia",
+    "burn-lp": "hardhat run scripts/burn-lp.ts --network sepolia",
+    "verify": "hardhat run scripts/check-balances.ts --network sepolia && hardhat run scripts/check-pool-state.ts --network sepolia"
   },
   "devDependencies": {
     "@foundry-rs/hardhat-forge": "^0.1.17",

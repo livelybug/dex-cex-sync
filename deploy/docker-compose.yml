@@ -13,7 +13,7 @@ services:
       - CONFIG_PATH=/app/config/config.json
     volumes:
       - keeper-data:/data
-      - ./contracts.json:/app/config/contracts.json:ro
+      - ./config.json:/app/config/config.json:ro
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/api/keeper-status || exit 1"]

@@ -22,6 +22,7 @@ interface KeeperConfig {
   sqlite_path: string;
   api_port: number;
   binance_api_url: string;
+  keeper_address: string;
   tokens: { btc_beta: string; eth_beta: string; usdt_beta: string };
   uniswap_v2: { factory: string; router: string; pools: Record<string, string> };
   uniswap_v3: { factory: string; quoter_v2: string; swap_router: string; pools: Record<string, string> };
@@ -102,6 +103,7 @@ function main(): void {
     sqlite_path: "/data/keeper.sqlite",
     api_port: 8080,
     binance_api_url: "https://api.binance.com",
+    keeper_address: env.KEEPER_ADDR || "",
     tokens: {
       btc_beta: contracts.tokens.btcBeta,
       eth_beta: contracts.tokens.ethBeta,

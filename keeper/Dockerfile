@@ -1,6 +1,9 @@
 FROM golang:1.22-alpine AS builder
 
 ENV GOPROXY=https://goproxy.cn,direct
+ENV CGO_ENABLED=1
+
+RUN apk add --no-cache gcc musl-dev sqlite-dev
 
 WORKDIR /app
 
@@ -12,7 +15,7 @@ RUN go build -o /app/keeper ./cmd/keeper
 
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates curl
+RUN apk add --no-cache ca-certificates curl sqlite-libs
 
 WORKDIR /app
 
