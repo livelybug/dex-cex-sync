@@ -56,7 +56,13 @@ func ApproveTokensForV4(ctx context.Context, rpcClient *ethclient.Client, tokenA
 			return fmt.Errorf("pending nonce: %w", err)
 		}
 
-		gasPrice := big.NewInt(2_000_000_000)
+		gasPrice, err := rpcClient.SuggestGasPrice(ctx)
+		if err != nil {
+			gasPrice = big.NewInt(1_000_000_000)
+		}
+		if gasPrice.Cmp(big.NewInt(1_000_000_000)) < 0 {
+			gasPrice = big.NewInt(1_000_000_000)
+		}
 		tx := types.NewTransaction(nonce, tokenAddr, big.NewInt(0), gasLimit, gasPrice, inputData)
 		signedTx, err := types.SignTx(tx, types.LatestSignerForChainID(chainID), privateKey)
 		if err != nil {

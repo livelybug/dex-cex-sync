@@ -122,8 +122,8 @@ func TestV2ExecuteSwapConfiguredTransactorSendsSignedTransaction(t *testing.T) {
 	if rpcAPI.sentTx.ChainId().Cmp(big.NewInt(11155111)) != 0 {
 		t.Fatalf("chain id = %s, want 11155111", rpcAPI.sentTx.ChainId())
 	}
-	if rpcAPI.sentTx.GasPrice().Cmp(big.NewInt(2_000_000_000)) != 0 {
-		t.Fatalf("gas price = %s, want 2000000000", rpcAPI.sentTx.GasPrice())
+	if rpcAPI.sentTx.GasPrice().Cmp(big.NewInt(1_000_000_000)) < 0 {
+		t.Fatalf("gas price = %s, want >= 1 gwei", rpcAPI.sentTx.GasPrice())
 	}
 
 	recipient := decodeV2Recipient(t, rpcAPI.sentTx.Data())

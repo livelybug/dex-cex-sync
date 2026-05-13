@@ -12,13 +12,12 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
-var defaultGasPrice = big.NewInt(2_000_000_000)
+var minGasPrice = big.NewInt(1_000_000_000) // 1 gwei minimum
 
 type transactorConfig struct {
 	privateKey *ecdsa.PrivateKey
 	chainID    *big.Int
 	fromAddr   common.Address
-	gasPrice   *big.Int
 }
 
 func (c *transactorConfig) configure(privateKey *ecdsa.PrivateKey, chainID *big.Int) {
@@ -29,7 +28,6 @@ func (c *transactorConfig) configure(privateKey *ecdsa.PrivateKey, chainID *big.
 		c.chainID = nil
 	}
 	c.fromAddr = crypto.PubkeyToAddress(privateKey.PublicKey)
-	c.gasPrice = new(big.Int).Set(defaultGasPrice)
 }
 
 func (c *transactorConfig) sendTransaction(ctx context.Context, rpc *ethclient.Client, to common.Address, data []byte, gasLimit uint64) (*types.Transaction, error) {
@@ -45,9 +43,12 @@ func (c *transactorConfig) sendTransaction(ctx context.Context, rpc *ethclient.C
 		return nil, fmt.Errorf("pending nonce: %w", err)
 	}
 
-	gasPrice := c.gasPrice
-	if gasPrice == nil {
-		gasPrice = defaultGasPrice
+	gasPrice, err := rpc.SuggestGasPrice(ctx)
+	if err != nil {
+		gasPrice = new(big.Int).Set(minGasPrice)
+	}
+	if gasPrice.Cmp(minGasPrice) < 0 {
+		gasPrice = new(big.Int).Set(minGasPrice)
 	}
 
 	tx := types.NewTransaction(nonce, to, big.NewInt(0), gasLimit, gasPrice, data)
