@@ -80,6 +80,16 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse config file %s: %w", path, err)
 	}
 
+	if v := os.Getenv("SEPOLIA_RPC_URL"); v != "" {
+		cfg.SepoliaRPCURL = v
+	}
+	if v := os.Getenv("SEPOLIA_WS_URL"); v != "" {
+		cfg.SepoliaWSURL = v
+	}
+	if v := os.Getenv("PRIVATE_KEY"); v != "" {
+		cfg.PrivateKey = v
+	}
+
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}

@@ -12,7 +12,7 @@ const V3_FACTORY_ADDR =
 const V3_POSITION_MANAGER_ADDR =
   process.env.V3_NFT_MANAGER || "0x1238536071E1c677A632429e3655c799b22cDA52";
 const V4_POOL_MANAGER_ADDR =
-  process.env.V4_POOL_MANAGER || "0x1aA6C489651284E92a7a26288cB781Ed94489327";
+  process.env.V4_POOL_MANAGER || "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543";
 
 // Fee tier for V3 pools
 const V3_FEE = 3000; // 0.30%
@@ -150,9 +150,14 @@ function priceToTick(
   return Math.floor(Math.log(adjustedPrice) / Math.log(1.0001));
 }
 
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
+function alignTick(tick: number, spacing: number): number {
+  const snapped = Math.floor(tick / spacing) * spacing;
+  const MIN_TICK = -887272;
+  const MAX_TICK = 887272;
+  if (snapped < MIN_TICK) return MIN_TICK;
+  if (snapped > MAX_TICK) return MAX_TICK;
+  return snapped;
+}
 
 async function main(): Promise<void> {
   const [deployer] = await ethers.getSigners();
@@ -201,10 +206,13 @@ async function main(): Promise<void> {
   }
 
   const v2PoolAddrs: Record<string, string> = {};
-  const v2Factory = new ethers.Contract(v2FactoryAddr, V2_FACTORY_ABI, deployer);
+  if (!v2FactoryAddr || v2FactoryAddr === ethers.ZeroAddress) {
+    console.warn("V2 Factory address unavailable, skipping V2 pools.");
+  } else {
+    const v2Factory = new ethers.Contract(v2FactoryAddr, V2_FACTORY_ABI, deployer);
 
-  for (const pair of poolPairs) {
-    console.log(`\n--- ${pair.label} (V2) ---`);
+    for (const pair of poolPairs) {
+      console.log(`\n--- ${pair.label} (V2) ---`);
     const { token0, token1 } = sortTokens(
       pair.tokenA.address,
       pair.tokenB.address
@@ -264,6 +272,7 @@ async function main(): Promise<void> {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`  Failed to add V2 liquidity: ${msg}`);
     }
+  }
   }
 
   // =========================================================================

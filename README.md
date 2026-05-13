@@ -1,0 +1,138 @@
+# Simple DEX on Sepolia
+
+A comprehensive decentralized exchange system built on the Sepolia testnet. This project features custom token issuance, multi-version Uniswap liquidity pools (V2, V3, and V4), a Go-based price synchronization keeper bot, and a React-based Web UI.
+
+## Project Overview
+
+The system maintains price parity between Uniswap pools and real-world Binance prices.
+- **Tokens**: BTC-Beta, USDT-Beta, and ETH-Beta (all 18 decimals).
+- **Price Synchronization**: A Keeper bot monitors price deviations and executes corrective swaps when the difference between Sepolia pools and Binance exceeds ±1%.
+- **Multi-Version Pools**: Support for Uniswap V2 (manual trading), V3 (concentrated liquidity), and V4 (next-gen liquidity).
+- **Web UI**: Provides real-time price charts, user balance tracking, and swap functionality.
+
+## Architecture
+
+The project consists of three main components managed via Docker Compose:
+1. **Solidity Contracts**: ERC20 tokens and Uniswap pool management deployed using Hardhat.
+2. **Keeper Bot**: A Go application that handles price monitoring, corrective swaps, and event indexing (using SQLite).
+3. **Web UI**: A React application built with Vite, TypeScript, and ethers.js for interacting with the DEX.
+
+## Environment Requirements
+
+- Docker & Docker Compose
+- Node.js 22+ (for contract deployment and local UI development)
+- Go 1.22+ (for local keeper development)
+- MetaMask browser extension
+- Sepolia testnet ETH (at least 1 ETH recommended for gas)
+
+## Quick Start
+
+Follow these steps to deploy and run the system:
+
+### 1. Clone the Repository
+```bash
+git clone <repository-url>
+cd test-pro
+```
+
+### 2. Configure Environment Variables
+Copy the example environment file and fill in your credentials:
+```bash
+cp deploy/.env.example deploy/.env
+```
+Edit `deploy/.env` with:
+- `SEPOLIA_RPC_URL`: Your Sepolia provider URL (e.g., Infura/Alchemy).
+- `SEPOLIA_WS_URL`: Your Sepolia WebSocket URL (for the Keeper bot).
+- `PRIVATE_KEY`: Your deployment private key (without 0x prefix).
+- `KEEPER_ADDR`: The address that will receive the initial token supply from distribution.
+
+### 3. Deploy Contracts
+Install dependencies and run the deployment scripts:
+```bash
+cd contracts
+npm install
+npx hardhat run scripts/deploy.ts --network sepolia
+```
+After deployment, copy the generated `contracts.json` (found in `contracts/deploy/contracts.json`) to the `deploy/` directory if it hasn't been updated automatically.
+
+### 4. Configure the Keeper
+Ensure `keeper/config/config.json` contains the correct contract addresses exported from the deployment step.
+
+### 5. Launch with Docker Compose
+```bash
+cd deploy
+docker compose up -d --build
+```
+
+### 6. Access the Web UI
+Open your browser and navigate to:
+[http://localhost:3000](http://localhost:3000)
+
+## Configuration
+
+### Environment Variables (deploy/.env)
+- `SEPOLIA_RPC_URL`: HTTP endpoint for blockchain interaction.
+- `SEPOLIA_WS_URL`: WebSocket endpoint for real-time block monitoring.
+- `PRIVATE_KEY`: The key used by the Keeper bot to sign corrective transactions.
+
+### Keeper Configuration (keeper/config/config.json)
+This file maps token symbols and Uniswap versions to their respective contract addresses. It is critical for the bot's ability to locate pools and execute swaps.
+
+### Data Persistence
+The Keeper bot uses a SQLite database to store price snapshots and transaction logs. This data is persisted in a Docker volume named `keeper-data`.
+
+## Getting Sepolia ETH
+
+The Keeper bot and deployment scripts require Sepolia ETH for transaction gas. You can obtain test ETH from these faucets:
+- [Sepolia Faucet by Alchemy](https://sepoliafaucet.com/)
+- [Infura Sepolia Faucet](https://www.infura.io/faucet/sepolia)
+- [Google Cloud Sepolia Faucet](https://cloud.google.com/application/web3/faucet/ethereum/sepolia)
+
+## Contract Verification
+
+Ensure that the token contracts match the expected behavior:
+- **BTC-Beta**: 21,000,000 supply, 18 decimals.
+- **USDT-Beta**: 1,000,000,000 supply, 18 decimals.
+- **ETH-Beta**: 1,000,000,000 supply, 18 decimals.
+
+## Troubleshooting
+
+- **RPC/WebSocket Connection**: Ensure your provider keys are active and support the Sepolia network.
+- **Insufficient ETH**: If the Keeper bot stops unexpectedly, check its logs for "insufficient funds" errors.
+- **MetaMask Network**: Ensure your MetaMask is set to the Sepolia Test Network.
+- **Docker Logs**: Use `docker compose logs -f` to monitor service health.
+
+## Development
+
+### Contracts
+```bash
+cd contracts
+npx hardhat test # Run Hardhat tests
+forge test       # Run Foundry tests
+```
+
+### Keeper Bot
+```bash
+cd keeper
+go run cmd/keeper/main.go
+```
+
+### Web UI
+```bash
+cd ui
+npm install
+npm run dev
+```
+
+## Project Structure
+
+```text
+.
+├── contracts/          # Solidity source, Hardhat scripts, and Foundry tests
+├── keeper/             # Go source for the sync bot and API
+├── ui/                 # React frontend source
+├── deploy/             # Docker Compose and environment configuration
+├── docs/               # Project documentation (PRD, PLAN, etc.)
+├── scripts/            # Integration and verification scripts
+└── README.md           # This file
+```

@@ -1,10 +1,8 @@
-version: "3.8"
-
 services:
   keeper:
     build:
-      context: ../keeper
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: keeper/Dockerfile
     ports:
       - "8080:8080"
     environment:
@@ -15,19 +13,31 @@ services:
       - CONFIG_PATH=/app/config/config.json
     volumes:
       - keeper-data:/data
-      - ../contracts/deploy/contracts.json:/app/config/contracts.json:ro
+      - ./contracts.json:/app/config/contracts.json:ro
     restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/api/keeper-status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
   ui:
     build:
       context: ../ui
       dockerfile: Dockerfile
     ports:
-      - "3000:3000"
-    environment:
-      - REACT_APP_KEEPER_API_URL=http://keeper:8080
+      - "3000:80"
     depends_on:
-      - keeper
+      keeper:
+        condition: service_started
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:80 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
 volumes:
   keeper-data:

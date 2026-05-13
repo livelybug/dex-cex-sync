@@ -34,34 +34,40 @@ export default function App() {
         </div>
       </div>
 
-      <PairSelector
-        selected={selectedPool}
-        onSelect={(pair, pool) => setSelectedPool({ pair, pool })}
-      />
+      <div className="dashboard-layout">
+        <div className="dashboard-main">
+          <PairSelector
+            selected={selectedPool}
+            onSelect={(pair, pool) => setSelectedPool({ pair, pool })}
+          />
 
-      <div className="chart-section">
-        <PriceChart pair={selectedPool.pair} pool={selectedPool.pool} />
-      </div>
+          <div className="chart-section">
+            <PriceChart pair={selectedPool.pair} pool={selectedPool.pool} />
+          </div>
+        </div>
 
-      <div className="tab-bar">
-        <button
-          className={`tab-bar__btn ${activeTab === 'balances' ? 'tab-bar__btn--active' : ''}`}
-          onClick={() => setActiveTab('balances')}
-          type="button"
-        >
-          Balances
-        </button>
-        <button
-          className={`tab-bar__btn ${activeTab === 'history' ? 'tab-bar__btn--active' : ''}`}
-          onClick={() => setActiveTab('history')}
-          type="button"
-        >
-          Transaction History
-        </button>
-      </div>
+        <div className="dashboard-sidebar">
+          <div className="tab-bar">
+            <button
+              className={`tab-bar__btn ${activeTab === 'balances' ? 'tab-bar__btn--active' : ''}`}
+              onClick={() => setActiveTab('balances')}
+              type="button"
+            >
+              Balances
+            </button>
+            <button
+              className={`tab-bar__btn ${activeTab === 'history' ? 'tab-bar__btn--active' : ''}`}
+              onClick={() => setActiveTab('history')}
+              type="button"
+            >
+              History
+            </button>
+          </div>
 
-      <div className="tab-content">
-        {activeTab === 'balances' ? <Balances /> : <TransactionHistory />}
+          <div className="tab-content">
+            {activeTab === 'balances' ? <Balances /> : <TransactionHistory />}
+          </div>
+        </div>
       </div>
     </Layout>
   )

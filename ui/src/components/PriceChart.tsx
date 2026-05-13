@@ -62,7 +62,7 @@ function ChartTooltip({ active, label, payload }: CustomTooltipProps) {
     <div className="chart-tooltip">
       <p className="chart-tooltip__label">{label}</p>
       {payload.map((entry) => (
-        <p key={entry.name} style={{ color: entry.color }}>
+        <p key={entry.name} style={{ color: entry.color, padding: '4px 0', margin: 0 }}>
           {entry.name}: {entry.value.toFixed(2)}
         </p>
       ))}
@@ -149,44 +149,46 @@ export function PriceChart({ pair, pool }: PriceChartProps) {
   }
 
   return (
-    <div className="price-chart">
-      <ResponsiveContainer width="100%" height={320}>
-        <LineChart data={data} margin={{ top: 5, right: 20, bottom: 5, left: 10 }}>
+    <div className="price-chart" style={{ width: '100%', height: '100%', minHeight: 400 }}>
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={data} margin={{ top: 10, right: 20, bottom: 10, left: 10 }}>
           <XAxis
             dataKey="time"
-            tick={{ fontSize: 11, fill: '#8899aa' }}
+            tick={{ fontSize: 11, fill: '#94A3B8', fontFamily: '"JetBrains Mono", monospace' }}
             tickLine={false}
-            axisLine={{ stroke: '#1e2535' }}
+            axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
+            dy={10}
           />
           <YAxis
-            tick={{ fontSize: 11, fill: '#8899aa' }}
+            tick={{ fontSize: 11, fill: '#94A3B8', fontFamily: '"JetBrains Mono", monospace' }}
             tickLine={false}
-            axisLine={{ stroke: '#1e2535' }}
+            axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
             width={70}
             domain={['auto', 'auto']}
+            dx={-10}
           />
-          <Tooltip content={<ChartTooltip />} />
+          <Tooltip content={<ChartTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.1)', strokeWidth: 1 }} />
           <Legend
-            wrapperStyle={{ fontSize: 12, color: '#8899aa' }}
+            wrapperStyle={{ fontSize: 12, color: '#94A3B8', fontFamily: '"JetBrains Mono", monospace', paddingTop: '20px' }}
           />
           <Line
             type="monotone"
             dataKey="chainPrice"
             name="Chain Price"
-            stroke="#3b82f6"
-            strokeWidth={2}
+            stroke="#3B82F6"
+            strokeWidth={3}
             dot={false}
-            activeDot={{ r: 3 }}
+            activeDot={{ r: 5, fill: '#3B82F6', stroke: '#02040A', strokeWidth: 2 }}
           />
           <Line
             type="monotone"
             dataKey="binancePrice"
             name="Binance Price"
-            stroke="#10b981"
+            stroke="#00FFB2"
             strokeWidth={2}
             dot={false}
-            activeDot={{ r: 3 }}
-            strokeDasharray="5 3"
+            activeDot={{ r: 4, fill: '#00FFB2', stroke: '#02040A', strokeWidth: 2 }}
+            strokeDasharray="4 4"
           />
         </LineChart>
       </ResponsiveContainer>

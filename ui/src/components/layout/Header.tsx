@@ -9,7 +9,7 @@ export function Header() {
     <header className="header">
       <div className="header__left">
         <a href="/" className="header__logo">
-          dex<span className="header__logo-accent">/cex</span>
+          DEX<span className="header__logo-accent">_Term</span>
         </a>
         <nav className="header__nav" aria-label="Main navigation">
           <a href="/" className="header__link header__link--active">
@@ -22,7 +22,7 @@ export function Header() {
             Portfolio
           </a>
           <a href="/keeper" className="header__link">
-            Keeper
+            Keeper Status
           </a>
         </nav>
       </div>

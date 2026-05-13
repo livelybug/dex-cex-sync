@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"os"
 	"os/signal"
@@ -52,6 +53,22 @@ func main() {
 	privateKey, err := crypto.HexToECDSA(cfg.PrivateKey[2:])
 	if err != nil {
 		log.Fatalf("Failed to parse private key: %v", err)
+	}
+
+	const ethUnits = 18
+	minSepoliaETHWei := new(big.Int).Exp(big.NewInt(10), big.NewInt(ethUnits-1), nil)
+
+	keeperAddr := common.HexToAddress(cfg.KeeperAddress)
+	balance, err := rpcClient.BalanceAt(context.Background(), keeperAddr, nil)
+	if err != nil {
+		log.Fatalf("Failed to check ETH balance for keeper %s: %v", cfg.KeeperAddress, err)
+	}
+	log.Printf("Keeper address: %s, ETH balance: %s wei", cfg.KeeperAddress, balance.String())
+
+	if balance.Cmp(minSepoliaETHWei) < 0 {
+		log.Fatalf("Insufficient ETH balance for keeper %s: have %s wei, need at least %s wei. "+
+			"Get Sepolia ETH from a faucet and try again.",
+			cfg.KeeperAddress, balance.String(), minSepoliaETHWei.String())
 	}
 
 	// Build chain clients for each Uniswap version.
