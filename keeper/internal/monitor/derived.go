@@ -24,7 +24,7 @@ func DerivedPrice(ethUSDT, btcUSDT float64, token0, token1 common.Address) (floa
 	// For ETH-BTC pool: token0 is the lower address, token1 is the higher.
 	// The price the keeper needs depends on which side it's checking.
 	if token0.Hex() <= token1.Hex() {
-		return ratio, nil
+		return 1 / ratio, nil
 	}
-	return 1 / ratio, nil
+	return ratio, nil
 }

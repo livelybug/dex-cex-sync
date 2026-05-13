@@ -91,52 +91,56 @@ func New(
 func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEntry {
 	var pools []PoolEntry
 	btcAddr := common.HexToAddress(cfg.Tokens.BTCBeta)
+	ethAddr := common.HexToAddress(cfg.Tokens.ETHBeta)
 	usdtAddr := common.HexToAddress(cfg.Tokens.USDTBeta)
+
+	pairTokens := map[string]struct{ base, quote common.Address }{
+		"btc_usdt": {btcAddr, usdtAddr},
+		"eth_usdt": {ethAddr, usdtAddr},
+		"eth_btc":  {ethAddr, btcAddr},
+	}
 
 	for _, client := range clients {
 		switch client.PoolVersion() {
 		case chain.VersionV2:
 			for pair, addr := range cfg.UniswapV2.Pools {
+				addrs := pairTokens[pair]
 				pools = append(pools, PoolEntry{
-					Address:    addr,
-					Version:    chain.VersionV2,
-					Pair:       pair,
-					BaseToken:  btcAddr,
-					QuoteToken: usdtAddr,
-					IsDerived:  false,
-					Client:     client,
+					Address:     addr,
+					Version:     chain.VersionV2,
+					Pair:        pair,
+					BaseToken:   addrs.base,
+					QuoteToken:  addrs.quote,
+					IsDerived:   pair == "eth_btc",
+					DerivedFrom: "ETHUSDT,BTCUSDT",
+					Client:      client,
 				})
 			}
 		case chain.VersionV3:
 			for pair, addr := range cfg.UniswapV3.Pools {
+				addrs := pairTokens[pair]
 				pools = append(pools, PoolEntry{
-					Address:    addr,
-					Version:    chain.VersionV3,
-					Pair:       pair,
-					BaseToken:  btcAddr,
-					QuoteToken: usdtAddr,
-					IsDerived:  pair == "ETHBTC",
+					Address:     addr,
+					Version:     chain.VersionV3,
+					Pair:        pair,
+					BaseToken:   addrs.base,
+					QuoteToken:  addrs.quote,
+					IsDerived:   pair == "eth_btc",
 					DerivedFrom: "ETHUSDT,BTCUSDT",
-					Client:     client,
+					Client:      client,
 				})
 			}
 		case chain.VersionV4:
 			for pair, pc := range cfg.UniswapV4.Pools {
 				poolID := deriveV4PoolIDFromConfig(pc)
-				currency0 := common.HexToAddress(pc.Currency0)
-				currency1 := common.HexToAddress(pc.Currency1)
-				derived := false
-				switch pair {
-				case "ETHBTC":
-						derived = true
-				}
+				tokens := pairTokens[pair]
 				pools = append(pools, PoolEntry{
-					Address:      poolID.Hex(),
+					Address:     poolID.Hex(),
 					Version:     chain.VersionV4,
 					Pair:        pair,
-					BaseToken:    currency0,
-					QuoteToken:   currency1,
-					IsDerived:   derived,
+					BaseToken:   tokens.base,
+					QuoteToken:  tokens.quote,
+					IsDerived:   pair == "eth_btc",
 					DerivedFrom: "ETHUSDT,BTCUSDT",
 					Client:      client,
 				})
@@ -302,7 +306,8 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 				pp.Token1,
 			)
 		} else {
-			targetPrice = binancePrices[pool.Pair]
+			binanceSymbol, _ := binancePairMap[pool.Pair]
+			targetPrice = binancePrices[binanceSymbol]
 		}
 
 		// Search for optimal amount
@@ -443,10 +448,16 @@ func poolPriceToFloat(pp *chain.PoolPrice, pool PoolEntry) float64 {
 }
 
 // deriveV4PoolIDFromConfig computes the V4 pool ID from its pool key config.
+// Tokens are sorted by address as required by Uniswap V4 PoolKey.
 func deriveV4PoolIDFromConfig(pc config.V4PoolConfig) common.Address {
+	c0 := common.HexToAddress(pc.Currency0)
+	c1 := common.HexToAddress(pc.Currency1)
+	if c0.Hex() > c1.Hex() {
+		c0, c1 = c1, c0
+	}
 	data := make([]byte, 0, 32*5)
-	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Currency0).Bytes(), 32)...)
-	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Currency1).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(c0.Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(c1.Bytes(), 32)...)
 	data = append(data, common.LeftPadBytes(big.NewInt(int64(pc.Fee)).Bytes(), 32)...)
 	data = append(data, common.LeftPadBytes(big.NewInt(int64(pc.TickSpacing)).Bytes(), 32)...)
 	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Hooks).Bytes(), 32)...)

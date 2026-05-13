@@ -11,6 +11,13 @@ import (
 	"dex-cex-sync/keeper/internal/db"
 )
 
+// binancePairMap maps config pair names to Binance API symbols.
+var binancePairMap = map[string]string{
+	"btc_usdt": "BTCUSDT",
+	"eth_usdt": "ETHUSDT",
+	"eth_btc":  "ETHBTC",
+}
+
 // PoolConfig describes a single pool for price snapshot purposes.
 type PoolConfig struct {
 	Address      string
@@ -58,13 +65,17 @@ func WriteSnapshots(ctx context.Context, store *db.Store, poolPrices map[string]
 				poolPrice.Token1,
 			)
 			if err != nil {
-				binancePrice = derivedPrice
+				continue
 			}
 			binancePrice = derivedPrice
 			chainPrice = poolPriceToFloat(poolPrice, cfg)
 			deviation = CalculateDeviation(chainPrice, binancePrice)
 		} else {
-			refPrice, ok := binancePrices[cfg.Pair]
+			binanceSymbol, ok := binancePairMap[cfg.Pair]
+			if !ok {
+				continue
+			}
+			refPrice, ok := binancePrices[binanceSymbol]
 			if !ok {
 				continue
 			}

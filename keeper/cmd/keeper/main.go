@@ -104,17 +104,22 @@ func main() {
 		v4PoolKeys := make(map[common.Address]chain.V4PoolKey)
 		for name, pc := range cfg.UniswapV4.Pools {
 			poolID := deriveV4PoolID(pc)
+			c0 := common.HexToAddress(pc.Currency0)
+			c1 := common.HexToAddress(pc.Currency1)
+			if c0.Hex() > c1.Hex() {
+				c0, c1 = c1, c0
+			}
 			v4PoolKeys[poolID] = chain.V4PoolKey{
-				Currency0:   common.HexToAddress(pc.Currency0),
-				Currency1:   common.HexToAddress(pc.Currency1),
+				Currency0:   c0,
+				Currency1:   c1,
 				Fee:         big.NewInt(int64(pc.Fee)),
 				TickSpacing: big.NewInt(int64(pc.TickSpacing)),
 				Hooks:       common.HexToAddress(pc.Hooks),
 			}
 			log.Printf("V4 pool %s: id=%s currency0=%s currency1=%s fee=%d tickSpacing=%d",
-				name, poolID.Hex(), pc.Currency0, pc.Currency1, pc.Fee, pc.TickSpacing)
-		}
+				name, poolID.Hex(), c0.Hex(), c1.Hex(), pc.Fee, pc.TickSpacing)
 
+		}
 		v4Client := chain.NewV4Client(
 			rpcClient,
 			common.HexToAddress(cfg.UniswapV4.PoolManager),
@@ -205,9 +210,14 @@ func main() {
 
 // deriveV4PoolID computes the V4 pool ID as keccak256(abi.encode(PoolKey))[12:].
 func deriveV4PoolID(pc config.V4PoolConfig) common.Address {
+	c0 := common.HexToAddress(pc.Currency0)
+	c1 := common.HexToAddress(pc.Currency1)
+	if c0.Hex() > c1.Hex() {
+		c0, c1 = c1, c0
+	}
 	data := make([]byte, 0, 32*5)
-	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Currency0).Bytes(), 32)...)
-	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Currency1).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(c0.Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(c1.Bytes(), 32)...)
 	data = append(data, common.LeftPadBytes(big.NewInt(int64(pc.Fee)).Bytes(), 32)...)
 	data = append(data, common.LeftPadBytes(big.NewInt(int64(pc.TickSpacing)).Bytes(), 32)...)
 	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Hooks).Bytes(), 32)...)

@@ -28,7 +28,7 @@ func TestDerivedPrice(t *testing.T) {
 			btcUSDT:     70000.0,
 			token0:      lowerAddr,
 			token1:      higherAddr,
-			wantDerived: 0.05,
+			wantDerived: 20.0,
 			wantErr:     false,
 		},
 		{
@@ -37,7 +37,7 @@ func TestDerivedPrice(t *testing.T) {
 			btcUSDT:     70000.0,
 			token0:      higherAddr,
 			token1:      lowerAddr,
-			wantDerived: 20.0,
+			wantDerived: 0.05,
 			wantErr:     false,
 		},
 		{
@@ -68,7 +68,7 @@ func TestDerivedPricePrecision(t *testing.T) {
 	ethUSDT := 3500.123456
 	btcUSDT := 70000.654321
 
-	derived := ethUSDT / btcUSDT
+	derived := btcUSDT / ethUSDT
 
 	addr0 := common.HexToAddress("0x0000000000000000000000000000000000000001")
 	addr1 := common.HexToAddress("0x0000000000000000000000000000000000000002")

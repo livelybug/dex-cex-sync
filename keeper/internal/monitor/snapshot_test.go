@@ -37,7 +37,7 @@ func TestWriteSnapshots(t *testing.T) {
 		{
 			Address:    "0xpool1",
 			Version:    "v3",
-			Pair:       "BTCUSDT",
+			Pair:       "btc_usdt",
 			BaseToken:  btcAddr,
 			QuoteToken: usdtAddr,
 			IsDerived:  false,
@@ -72,8 +72,8 @@ func TestWriteSnapshots(t *testing.T) {
 	if poolVersion != "v3" {
 		t.Errorf("pool_version = %s, want v3", poolVersion)
 	}
-	if pair != "BTCUSDT" {
-		t.Errorf("pair = %s, want BTCUSDT", pair)
+	if pair != "btc_usdt" {
+		t.Errorf("pair = %s, want btc_usdt", pair)
 	}
 	if chainPrice != 70000.0 {
 		t.Errorf("chain_price = %v, want 70000", chainPrice)
@@ -106,8 +106,8 @@ func TestWriteSnapshotsDerived(t *testing.T) {
 			Version:     chain.VersionV4,
 			Token0:      lower,
 			Token1:      higher,
-			Price0Per1:  big.NewFloat(0.05),
-			Price1Per0:  big.NewFloat(20.0),
+			Price0Per1:  big.NewFloat(20.0),
+			Price1Per0:  big.NewFloat(0.05),
 		},
 	}
 
@@ -120,7 +120,7 @@ func TestWriteSnapshotsDerived(t *testing.T) {
 		{
 			Address:     "0xpool2",
 			Version:     "v4",
-			Pair:        "ETHBTC",
+			Pair:        "eth_btc",
 			BaseToken:   ethAddr,
 			QuoteToken:  btcAddr,
 			IsDerived:   true,
