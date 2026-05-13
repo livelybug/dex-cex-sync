@@ -24,6 +24,17 @@ type V4PoolKey struct {
 	Hooks       common.Address
 }
 
+// PoolID computes the full 32-byte pool identifier: keccak256(abi.encode(PoolKey)).
+func (k V4PoolKey) PoolID() [32]byte {
+	data := make([]byte, 0, 32*5)
+	data = append(data, common.LeftPadBytes(k.Currency0.Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(k.Currency1.Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(k.Fee.Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(k.TickSpacing.Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(k.Hooks.Bytes(), 32)...)
+	return crypto.Keccak256Hash(data)
+}
+
 // V4Client implements ChainClient for Uniswap V4 pools.
 type V4Client struct {
 	rpc         *ethclient.Client
@@ -72,7 +83,8 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		ProtocolFee  *big.Int
 		LpFee        *big.Int
 	}
-	err = c.callContract(ctx, c.poolManager, pmABI, "getSlot0", &slot0, poolKey)
+	poolID := poolKey.PoolID()
+	err = c.callContract(ctx, c.poolManager, pmABI, "getSlot0", &slot0, poolID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get slot0 for pool %s: %w", poolAddress.Hex(), err)
 	}
@@ -215,12 +227,12 @@ func (c *V4Client) callContract(ctx context.Context, contractAddr common.Address
 }
 
 const v4PoolManagerABI = `[
-	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"}],"name":"getSlot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint24","name":"protocolFee","type":"uint24"},{"internalType":"uint24","name":"lpFee","type":"uint24"}],"stateMutability":"view","type":"function"}
+	{"inputs":[{"internalType":"bytes32","name":"poolId","type":"bytes32"}],"name":"getSlot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint24","name":"protocolFee","type":"uint24"},{"internalType":"uint24","name":"lpFee","type":"uint24"}],"stateMutability":"view","type":"function"}
 ]`
 
 const v4PoolManagerFullABI = `[
 	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"},{"components":[{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"int256","name":"amountSpecified","type":"int256"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IPoolManager.SwapParams","name":"params","type":"tuple"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"name":"swap","outputs":[{"internalType":"int256","name":"delta","type":"int256"}],"stateMutability":"payable","type":"function"},
-	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"}],"name":"getSlot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint24","name":"protocolFee","type":"uint24"},{"internalType":"uint24","name":"lpFee","type":"uint24"}],"stateMutability":"view","type":"function"}
+	{"inputs":[{"internalType":"bytes32","name":"poolId","type":"bytes32"}],"name":"getSlot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint24","name":"protocolFee","type":"uint24"},{"internalType":"uint24","name":"lpFee","type":"uint24"}],"stateMutability":"view","type":"function"}
 ]`
 
 const v4QuoterABI = `[

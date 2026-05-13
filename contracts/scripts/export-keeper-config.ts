@@ -91,8 +91,8 @@ function main(): void {
       hooks: "0x0000000000000000000000000000000000000000",
     },
     eth_btc: {
-      currency0: contracts.tokens.ethBeta,
-      currency1: contracts.tokens.btcBeta,
+      currency0: contracts.tokens.btcBeta,
+      currency1: contracts.tokens.ethBeta,
       fee: 3000,
       tick_spacing: 60,
       hooks: "0x0000000000000000000000000000000000000000",

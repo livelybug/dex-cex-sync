@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"strings"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -103,7 +104,8 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 					Pair:       pair,
 					BaseToken:  btcAddr,
 					QuoteToken: usdtAddr,
-					IsDerived:  false,
+					IsDerived:   pair == "eth_btc",
+					DerivedFrom: "ETHUSDT,BTCUSDT",
 					Client:     client,
 				})
 			}
@@ -115,7 +117,7 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 					Pair:       pair,
 					BaseToken:  btcAddr,
 					QuoteToken: usdtAddr,
-					IsDerived:  pair == "ETHBTC",
+					IsDerived:  pair == "eth_btc",
 					DerivedFrom: "ETHUSDT,BTCUSDT",
 					Client:     client,
 				})
@@ -126,9 +128,8 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 				currency0 := common.HexToAddress(pc.Currency0)
 				currency1 := common.HexToAddress(pc.Currency1)
 				derived := false
-				switch pair {
-				case "ETHBTC":
-						derived = true
+				if pair == "eth_btc" {
+					derived = true
 				}
 				pools = append(pools, PoolEntry{
 					Address:      poolID.Hex(),
@@ -352,6 +353,8 @@ func (k *Keeper) fetchBinancePrices(ctx context.Context) (map[string]float64, er
 			return nil, fmt.Errorf("fetch %s: %w", symbol, err)
 		}
 		prices[symbol] = price
+		lower := strings.ToLower(symbol)
+		prices[lower[:3]+"_"+lower[3:]] = price
 	}
 
 	return prices, nil
