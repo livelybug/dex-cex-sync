@@ -26,8 +26,7 @@ Edit `deploy/.env`:
 |----------|-------------|
 | `SEPOLIA_RPC_URL` | HTTPS RPC (Infura / Alchemy / drpc) |
 | `SEPOLIA_WS_URL` | WebSocket RPC |
-| `PRIVATE_KEY` | Deployer private key (no `0x`) |
-| `KEEPER_ADDR` | Keeper address to receive tokens |
+| `PRIVATE_KEY` | Deployer private key (no `0x`). Keeper address is derived from this key automatically. |
 
 Hardhat auto-loads env from `../deploy/.env`.
 
@@ -85,11 +84,33 @@ Output → `contracts/pools.json`.
 npx hardhat run scripts/export-config.ts --network sepolia
 ```
 
-Merges `tokens.json` + `pools.json` → `deploy/contracts.json`. Used by keeper + UI.
+Generates `deploy/contracts.json` with all chain addresses (tokens, pools, contracts). This is the single source of truth for on-chain addresses.
+
+```bash
+npx hardhat run scripts/export-keeper-config.ts --network sepolia
+```
+
+Generates `deploy/config.json` with runtime settings only (sqlite_path, api_port, binance_api_url, contracts_path). Chain addresses are loaded from `contracts.json` at startup, not duplicated here.
+
+> **Architecture**: `contracts.json` is a deployment artifact with all on-chain addresses. `config.json` is runtime-only settings. The keeper address is derived from `PRIVATE_KEY` at runtime — no manual `KEEPER_ADDR` needed.
 
 ---
 
-## 7. Burn LP Tokens
+## 7. Deploy V4SwapRouter
+
+```bash
+npx hardhat run scripts/deploy-v4-swap-router.ts --network sepolia
+```
+
+Deploys V4SwapRouter contract that wraps Uniswap V4 PoolManager's unlock/settle/take pattern. The keeper uses this contract to execute V4 swaps because calling PoolManager directly from EOA is not supported.
+
+Output: Console logs the deployed address. Update `deploy/contracts.json` → `contracts.v4SwapRouter`.
+
+> **Note**: The deployer address must match the keeper's private key (0x338c). No ownership transfer is needed since deployer = keeper.
+
+---
+
+## 8. Burn LP Tokens
 
 ```bash
 npx hardhat run scripts/burn-lp.ts --network sepolia
@@ -101,7 +122,7 @@ Burns all LP to `0x000000000000000000000000000000000000dEaD`:
 
 ---
 
-## 8. Verify Deployment
+## 9. Verify Deployment
 
 ```bash
 npx hardhat run scripts/check-balances.ts --network sepolia
@@ -112,7 +133,7 @@ Check: LP balance → 0, V3 NFTs → 0, pools unlocked → true, liquidity > 0.
 
 ---
 
-## 9. Run Keeper + UI (Docker)
+## 10. Run Keeper + UI (Docker)
 
 ```bash
 cd deploy
@@ -130,13 +151,15 @@ docker compose up --build -d
 
 ```
 contracts/scripts/
-  deploy.ts             → Step 3: token deployment
-  distribute-tokens.ts  → Step 4: fund keeper
-  deploy-pools.ts       → Step 5: V2/V3/V4 pool creation
-  export-config.ts      → Step 6: write contracts.json
-  burn-lp.ts            → Step 7: LP burn
-  check-balances.ts     → Step 8: verify token/LP balances
-  check-pool-state.ts   → Step 8: verify pool initialization
+  deploy.ts                 → Step 3: token deployment
+  distribute-tokens.ts      → Step 4: fund keeper
+  deploy-pools.ts           → Step 5: V2/V3/V4 pool creation
+  export-config.ts          → Step 6: write contracts.json (chain addresses)
+  export-keeper-config.ts   → Step 6: write config.json (runtime settings)
+  deploy-v4-swap-router.ts → Step 7: V4SwapRouter deployment
+  burn-lp.ts                → Step 8: LP burn
+  check-balances.ts         → Step 9: verify token/LP balances
+  check-pool-state.ts       → Step 9: verify pool initialization
 ```
 
 ---
@@ -147,7 +170,8 @@ contracts/scripts/
 |-------|-------|-----|
 | `replacement transaction underpriced` | Stuck pending tx | Wait 1-2 min or send self-transfer |
 | `LOK` on V3 mint | Pool not initialized | Fixed in script — `pool.initialize()` called first |
-| V4 `execution reverted` | Sepolia PoolManager broken | Accept limitation; V4 works on mainnet |
+| V4 `execution reverted` | Called PoolManager directly from EOA | Use V4SwapRouter contract instead |
+| V4 swap `Insufficient allowance` | Tokens not approved to SwapRouter | Keeper auto-approves on startup (approve.go) |
 | Keeper crashes (ETH < 0.1) | Insufficient gas | Fund keeper from Sepolia faucet |
 
 ---
@@ -169,4 +193,12 @@ V3:
   BTCB/USDTB  0xe2F57390C759065159DA0fe8391C0c88964C8085
   ETHB/USDTB  0x2D616A6409E9cb3345b0C97711A57c69c77b2247
   ETHB/BTCB   0x3562a2cBdD65999fC3e112Dd67eEFb0e78ac213e
+
+V4:
+  PoolManager  0xE03A1074c86CFeDd5C142C4F04F1a1536e203543
+  Quoter        0x52f0A55671Be5e9F27b0eeB4de1D78898fdf5e0B
+  SwapRouter    0x8F32a565C39e60fa7A0cb4C78d54373b485f9511
+
+Keeper:
+  Address  0x338cC641Ef5c36B13A5425b25778E802b9cd51d3
 ```

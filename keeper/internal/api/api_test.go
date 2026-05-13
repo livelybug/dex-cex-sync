@@ -26,7 +26,7 @@ func TestPriceHistoryEndpoint(t *testing.T) {
 	store := newTestStore(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if err := store.InsertPriceSnapshot("0xpool-a", "v3", "BTCUSDT", 69000, 68950, 0.07, 100, now.Add(-30*time.Minute)); err != nil {
+	if err := store.InsertPriceSnapshot("0xpool-a", "v3", "btc_usdt", 69000, 68950, 0.07, 100, now.Add(-30*time.Minute)); err != nil {
 		t.Fatalf("InsertPriceSnapshot() error = %v", err)
 	}
 	if err := store.InsertPriceSnapshot("0xpool-b", "v4", "ETHUSDT", 3500, 3495, 0.14, 101, now.Add(-15*time.Minute)); err != nil {
@@ -36,7 +36,7 @@ func TestPriceHistoryEndpoint(t *testing.T) {
 	server := httptest.NewServer(api.NewAPI(store, nil, config.TokenConfig{}).Handler())
 	defer server.Close()
 
-	resp, err := http.Get(server.URL + "/api/price-history?pair=BTCUSDT&pool=0xpool-a&hours=1")
+	resp, err := http.Get(server.URL + "/api/price-history?pair=BTC-USDT&pool=v3&hours=1")
 	if err != nil {
 		t.Fatalf("GET /api/price-history error = %v", err)
 	}
@@ -406,6 +406,84 @@ func TestBalancesEndpointMalformedRPCResponse(t *testing.T) {
 	}
 }
 
+func TestBalancesEndpointWithAddressParam(t *testing.T) {
+	store := newTestStore(t)
+
+	addr := "0x00000000000000000000000000000000000000aa"
+	balanceMap := map[string]string{
+		strings.ToLower(addr) + ":" + strings.ToLower("0x00000000000000000000000000000000000000b1"): "42",
+		strings.ToLower(addr) + ":" + strings.ToLower("0x00000000000000000000000000000000000000e1"): "7",
+		strings.ToLower(addr) + ":" + strings.ToLower("0x00000000000000000000000000000000000000f1"): "13",
+	}
+
+	rpcServer, callCount := newFakeRPCServer(t, balanceMap)
+	defer rpcServer.Close()
+
+	rpcClient, err := ethclient.Dial(rpcServer.URL)
+	if err != nil {
+		t.Fatalf("ethclient.Dial() error = %v", err)
+	}
+	t.Cleanup(rpcClient.Close)
+
+	apiServer := httptest.NewServer(api.NewAPI(store, rpcClient, config.TokenConfig{
+		BTCBeta:  "0x00000000000000000000000000000000000000b1",
+		ETHBeta:  "0x00000000000000000000000000000000000000e1",
+		USDTBeta: "0x00000000000000000000000000000000000000f1",
+	}).Handler())
+	defer apiServer.Close()
+
+	resp, err := http.Get(apiServer.URL + "/api/balances?address=" + addr)
+	if err != nil {
+		t.Fatalf("GET /api/balances?address= error = %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	var body []struct {
+		Address  string `json:"address"`
+		Balances struct {
+			BTCBeta  string `json:"btc_beta"`
+			ETHBeta  string `json:"eth_beta"`
+			USDTBeta string `json:"usdt_beta"`
+		} `json:"balances"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	if len(body) != 1 {
+		t.Fatalf("len(body) = %d, want 1", len(body))
+	}
+	if body[0].Address != addr {
+		t.Errorf("address = %s, want %s", body[0].Address, addr)
+	}
+	if body[0].Balances.BTCBeta != "42" || body[0].Balances.ETHBeta != "7" || body[0].Balances.USDTBeta != "13" {
+		t.Errorf("balances = %+v, want 42/7/13", body[0].Balances)
+	}
+	if got := atomic.LoadInt32(callCount); got != 3 {
+		t.Errorf("RPC call count = %d, want 3", got)
+	}
+}
+
+func TestBalancesEndpointInvalidAddressParam(t *testing.T) {
+	store := newTestStore(t)
+
+	apiServer := httptest.NewServer(api.NewAPI(store, nil, config.TokenConfig{}).Handler())
+	defer apiServer.Close()
+
+	resp, err := http.Get(apiServer.URL + "/api/balances?address=not-an-address")
+	if err != nil {
+		t.Fatalf("GET /api/balances error = %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+}
+
 func TestPriceHistoryHoursValidation(t *testing.T) {
 	store := newTestStore(t)
 	server := httptest.NewServer(api.NewAPI(store, nil, config.TokenConfig{}).Handler())
@@ -444,6 +522,7 @@ func TestMethodNotAllowed(t *testing.T) {
 	endpoints := []string{
 		"/api/price-history",
 		"/api/transactions",
+		"/api/balances",
 		"/api/keeper-status",
 	}
 

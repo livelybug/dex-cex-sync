@@ -45,7 +45,7 @@ export interface KeeperPoolStatus {
   pair: string
   pool_version: string
   deviation: number
-  last_correction: string
+  last_correction_time: string
 }
 
 export interface KeeperStatus {
@@ -89,8 +89,9 @@ export async function fetchPriceHistory(
   return request<PriceDataPoint[]>(`/api/price-history?${params}`)
 }
 
-export async function fetchBalances(): Promise<BalanceEntry[]> {
-  return request<BalanceEntry[]>('/api/balances')
+export async function fetchBalances(address?: string): Promise<BalanceEntry[]> {
+  const params = address ? `?address=${encodeURIComponent(address)}` : ''
+  return request<BalanceEntry[]>(`/api/balances${params}`)
 }
 
 export async function fetchTransactions(

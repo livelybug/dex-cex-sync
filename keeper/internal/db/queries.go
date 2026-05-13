@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -31,7 +32,7 @@ type SwapEventRow struct {
 	Timestamp   time.Time `json:"timestamp"`
 }
 
-func (s *Store) QueryPriceHistory(poolAddress, pair string, hours int) ([]PriceSnapshotRow, error) {
+func (s *Store) QueryPriceHistory(poolVersion, pair string, hours int) ([]PriceSnapshotRow, error) {
 	if hours <= 0 {
 		hours = 1
 	}
@@ -41,13 +42,13 @@ func (s *Store) QueryPriceHistory(poolAddress, pair string, hours int) ([]PriceS
 		WHERE timestamp >= datetime('now', ?||' hours')`
 	args := []any{fmt.Sprintf("-%d", hours)}
 
-	if poolAddress != "" {
-		query += " AND pool_address = ?"
-		args = append(args, poolAddress)
+	if poolVersion != "" {
+		query += " AND pool_version = ?"
+		args = append(args, poolVersion)
 	}
 	if pair != "" {
 		query += " AND pair = ?"
-		args = append(args, pair)
+		args = append(args, NormalizePairName(pair))
 	}
 
 	query += " ORDER BY timestamp ASC"
@@ -235,6 +236,12 @@ func scanSwapEventRow(scan scanFunc) (SwapEventRow, error) {
 	}
 	row.Timestamp = timestamp
 	return row, nil
+}
+
+// NormalizePairName converts frontend pair format ("BTC-USDT") to
+// the database format ("btc_usdt"). It lowercases and replaces hyphens with underscores.
+func NormalizePairName(pair string) string {
+	return strings.ToLower(strings.ReplaceAll(pair, "-", "_"))
 }
 
 func parseSQLiteTime(value string) (time.Time, error) {

@@ -128,12 +128,20 @@ func (s *Scanner) processSwapLog(blockNumber uint64, vLog types.Log) error {
 		swapEvent.To = common.BytesToAddress(vLog.Topics[2].Bytes())
 	}
 
+	// The "sender" in the V2 Pair Swap event is the Router (msg.sender of pair.swap()).
+	// The wallet that receives the swap output is in the "to" parameter (Topics[2]).
+	// For the current UI flow, Swap.tsx passes user's wallet as "to", so this
+	// correctly attributes the swap to the connected wallet for history/balances.
+	// NOTE: "to" is the recipient, not always the swap initiator - if the app
+	// ever supports custom recipients or multi-hop swaps, this attribution
+	// should be revisited (consider fetching the transaction sender via
+	// eth_getTransactionByHash for true initiator attribution).
 	return s.store.InsertSwapEvent(
 		blockNumber,
 		vLog.TxHash.Hex(),
 		vLog.Index,
 		vLog.Address.Hex(),
-		swapEvent.Sender.Hex(),
+		swapEvent.To.Hex(),
 		swapEvent.Amount0In.String(),
 		swapEvent.Amount1In.String(),
 		swapEvent.Amount0Out.String(),

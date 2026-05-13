@@ -128,15 +128,31 @@ func (a *API) handleBalances(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+
+	reqAddr := r.URL.Query().Get("address")
+	if reqAddr != "" && !common.IsHexAddress(reqAddr) {
+		writeJSONError(w, http.StatusBadRequest, "invalid address")
+		return
+	}
+
 	if a.rpcClient == nil {
 		writeJSONError(w, http.StatusInternalServerError, "rpc client is not configured")
 		return
 	}
 
-	addresses, err := a.store.GetUniqueSenders()
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("query unique senders: %v", err))
-		return
+	// If a specific address is requested, query that address directly
+	// instead of relying on swap_events (allows showing wallet balance
+	// even without swap history).
+	var addresses []string
+	if reqAddr != "" {
+		addresses = []string{reqAddr}
+	} else {
+		var err error
+		addresses, err = a.store.GetUniqueSenders()
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("query unique senders: %v", err))
+			return
+		}
 	}
 
 	tokens := []struct {

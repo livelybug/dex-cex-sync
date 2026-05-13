@@ -694,6 +694,31 @@
   background: rgba(255, 51, 102, 0.05);
 }
 
+.data-table__hint {
+  margin-top: var(--space-sm);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.data-table-section {
+  margin-bottom: var(--space-lg);
+}
+
+.data-table-section:last-child {
+  margin-bottom: 0;
+}
+
+.data-table__section-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-accent-blue);
+  margin: 0 0 var(--space-sm) 0;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
 .data-table a {
   color: var(--color-accent-blue);
   text-decoration: none;

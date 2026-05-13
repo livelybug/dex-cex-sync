@@ -69,6 +69,13 @@ async function main() {
     console.log(`\n--- ${pair.label} (V4) ---`);
     const { token0, token1 } = sortTokens(pair.t0, pair.t1);
 
+    // If sortTokens reordered tokens, invert the price to match the correct
+    // token0/token1 ordering. Mirrors the pattern from deploy-pools.ts:357.
+    const token0IsT0 = pair.t0.toLowerCase() === token0.toLowerCase();
+    const actualPrice = token0IsT0
+      ? pair.price
+      : (pair.price > 0 ? 1 / pair.price : 0);
+
     const poolId = ethers.keccak256(
       ethers.AbiCoder.defaultAbiCoder().encode(
         ["address","address","uint24","int24","address"],
@@ -77,8 +84,8 @@ async function main() {
     );
     const key = pair.label.replace("/","").toLowerCase();
 
-    const sqrtPriceX96 = pair.price > 0
-      ? priceToSqrtPriceX96(pair.price)
+    const sqrtPriceX96 = actualPrice > 0
+      ? priceToSqrtPriceX96(actualPrice)
       : BigInt("79228162514264337593543950336");
 
     try {

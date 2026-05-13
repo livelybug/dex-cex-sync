@@ -1,6 +1,24 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { fetchKeeperStatus } from '../api/keeper'
 import type { KeeperStatus as KeeperStatusType } from '../api/keeper'
+
+// ---------------------------------------------------------------------------
+// Only show pools that PriceChart monitors (matches useAllPriceHistory.ts).
+// The keeper tracks more pools internally, but the UI only cares about the
+// five pairs visible on the PriceChart page.
+// ---------------------------------------------------------------------------
+
+const CHART_POOLS = new Set([
+  'btc_usdt|v2',
+  'btc_usdt|v3',
+  'btc_usdt|v4',
+  'eth_usdt|v4',
+  'eth_btc|v4',
+])
+
+function normalizePair(pair: string): string {
+  return pair.toLowerCase().replaceAll('-', '_')
+}
 
 // ---------------------------------------------------------------------------
 // Component
@@ -35,6 +53,13 @@ export function KeeperStatus() {
       clearInterval(interval)
     }
   }, [])
+
+  const visiblePools = useMemo(() => {
+    if (!status) return []
+    return status.pools.filter((p) =>
+      CHART_POOLS.has(`${normalizePair(p.pair)}|${p.pool_version}`),
+    )
+  }, [status])
 
   if (loading) {
     return (
@@ -86,7 +111,7 @@ export function KeeperStatus() {
         <div className="keeper-summary__card">
           <span className="keeper-summary__label">Tracked Pools</span>
           <span className="keeper-summary__value">
-            {status.pools.length}
+            {visiblePools.length}
           </span>
         </div>
       </div>
@@ -94,7 +119,7 @@ export function KeeperStatus() {
       {/* Pool table */}
       <div className="chart-section">
         <h3 className="keeper-table__title">Pool Deviations</h3>
-        {status.pools.length === 0 ? (
+        {visiblePools.length === 0 ? (
           <div className="data-table__empty">No pools configured</div>
         ) : (
           <div className="data-table-wrapper">
@@ -108,7 +133,7 @@ export function KeeperStatus() {
                 </tr>
               </thead>
               <tbody>
-                {status.pools.map((pool, i) => (
+                {visiblePools.map((pool, i) => (
                   <tr key={i}>
                     <td>{pool.pair}</td>
                     <td>{pool.pool_version}</td>
@@ -124,7 +149,7 @@ export function KeeperStatus() {
                       </span>
                     </td>
                     <td className="data-table__mono">
-                      {pool.last_correction || '—'}
+                      {pool.last_correction_time || '—'}
                     </td>
                   </tr>
                 ))}

@@ -14,6 +14,7 @@ services:
     volumes:
       - keeper-data:/data
       - ./config.json:/app/config/config.json:ro
+      - ./contracts.json:/app/config/contracts.json:ro
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/api/keeper-status || exit 1"]

@@ -67,6 +67,16 @@ if cfg.IsDerived {
 			binancePrice = derivedPrice
 			chainPrice = poolPriceToFloat(poolPrice, cfg)
 			deviation = CalculateDeviation(chainPrice, binancePrice)
+			if ratio := chainPrice / binancePrice; ratio > 10 || ratio < 0.1 {
+				log.Printf("inverted pool detected: pair=%s ratio=%.2f, trying opposite price direction", cfg.Pair, ratio)
+				if poolPrice.Token0 == cfg.BaseToken {
+					chainPrice, _ = poolPrice.Price1Per0.Float64()
+				} else {
+					chainPrice, _ = poolPrice.Price0Per1.Float64()
+				}
+				deviation = CalculateDeviation(chainPrice, binancePrice)
+				log.Printf("adjusted chainPrice=%.6f deviation=%.6f%%", chainPrice, deviation*100)
+			}
 		} else {
 			refPrice, ok := binancePrices[cfg.Pair]
 			if !ok {

@@ -6,18 +6,11 @@ import { Balances } from './components/Balances'
 import { TransactionHistory } from './components/TransactionHistory'
 import { Swap } from './components/Swap'
 import { KeeperStatus } from './components/KeeperStatus'
+import { useAllPriceHistory, poolKey } from './hooks/useAllPriceHistory'
 import './App.css'
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
 
 type TabId = 'balances' | 'history'
 type PageId = 'dashboard' | 'swap' | 'keeper'
-
-// ---------------------------------------------------------------------------
-// Hash routing helpers
-// ---------------------------------------------------------------------------
 
 function getPageFromHash(): PageId {
   const hash = window.location.hash.slice(1)
@@ -26,10 +19,6 @@ function getPageFromHash(): PageId {
   return 'dashboard'
 }
 
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
-
 export default function App() {
   const [page, setPage] = useState<PageId>(getPageFromHash)
   const [selectedPool, setSelectedPool] = useState({
@@ -37,6 +26,8 @@ export default function App() {
     pool: 'v3',
   })
   const [activeTab, setActiveTab] = useState<TabId>('balances')
+
+  const priceCache = useAllPriceHistory()
 
   useEffect(() => {
     const onHashChange = () => setPage(getPageFromHash())
@@ -95,7 +86,11 @@ export default function App() {
           />
 
           <div className="chart-section">
-            <PriceChart pair={selectedPool.pair} pool={selectedPool.pool} />
+            <PriceChart
+              data={priceCache[poolKey(selectedPool.pair, selectedPool.pool)]?.data ?? []}
+              loading={priceCache[poolKey(selectedPool.pair, selectedPool.pool)]?.loading ?? true}
+              error={priceCache[poolKey(selectedPool.pair, selectedPool.pool)]?.error ?? null}
+            />
           </div>
         </div>
 

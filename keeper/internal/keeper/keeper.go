@@ -104,10 +104,29 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 		"eth_btc":  {ethAddr, btcAddr},
 	}
 
+	// Only track pools the UI monitors (per CONTEXT.md):
+	//   V2 btc_usdt — event scan + snapshots, no correction
+	//   V3 btc_usdt — correction
+	//   V4 btc_usdt — correction
+	//   V4 eth_usdt — correction
+	//   V4 eth_btc — derived correction
+	trackedPools := map[chain.PoolVersion]map[string]bool{
+		chain.VersionV2: {"btc_usdt": true},
+		chain.VersionV3: {"btc_usdt": true},
+		chain.VersionV4: {"btc_usdt": true, "eth_usdt": true, "eth_btc": true},
+	}
+
 	for _, client := range clients {
+		tracked, ok := trackedPools[client.PoolVersion()]
+		if !ok {
+			continue
+		}
 		switch client.PoolVersion() {
 		case chain.VersionV2:
 			for pair, addr := range cfg.UniswapV2.Pools {
+				if !tracked[pair] {
+					continue
+				}
 				bq, ok := pairBaseQuote[pair]
 				if !ok {
 					log.Printf("WARN: unknown V2 pair %q, skipping", pair)
@@ -126,6 +145,9 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 			}
 		case chain.VersionV3:
 			for pair, addr := range cfg.UniswapV3.Pools {
+				if !tracked[pair] {
+					continue
+				}
 				bq, ok := pairBaseQuote[pair]
 				if !ok {
 					log.Printf("WARN: unknown V3 pair %q, skipping", pair)
@@ -144,6 +166,9 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 			}
 		case chain.VersionV4:
 			for pair, pc := range cfg.UniswapV4.Pools {
+				if !tracked[pair] {
+					continue
+				}
 				poolID := deriveV4PoolIDFromConfig(pc)
 				bq, ok := pairBaseQuote[pair]
 				if !ok {
@@ -231,32 +256,27 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 	snapshotConfigs := make([]monitor.PoolConfig, 0)
 
 	for _, pool := range k.pools {
-		// V2 pools are not corrected, only snapshot
-		if pool.Version == chain.VersionV2 {
-			pp, err := pool.Client.GetPoolPrice(ctx, common.HexToAddress(pool.Address))
-			if err != nil {
-				log.Printf("WARN: get V2 pool price %s: %v", pool.Address, err)
-				continue
-			}
-			poolPrices[pool.Address] = pp
-			snapshotConfigs = append(snapshotConfigs, monitor.PoolConfig{
-				Address:    pool.Address,
-				Version:    string(pool.Version),
-				Pair:       pool.Pair,
-				BaseToken:  pool.BaseToken,
-				QuoteToken: pool.QuoteToken,
-				IsDerived:  pool.IsDerived,
-				DerivedFrom: pool.DerivedFrom,
-			})
-			continue
-		}
-
 		pp, err := pool.Client.GetPoolPrice(ctx, common.HexToAddress(pool.Address))
 		if err != nil {
 			log.Printf("WARN: get pool price %s (%s v%s): %v", pool.Pair, pool.Address, pool.Version, err)
 			continue
 		}
 		poolPrices[pool.Address] = pp
+
+		snapshotConfigs = append(snapshotConfigs, monitor.PoolConfig{
+			Address:    pool.Address,
+			Version:    string(pool.Version),
+			Pair:       pool.Pair,
+			BaseToken:  pool.BaseToken,
+			QuoteToken: pool.QuoteToken,
+			IsDerived:  pool.IsDerived,
+			DerivedFrom: pool.DerivedFrom,
+		})
+
+		// V2 pools are not corrected, only snapshot their prices.
+		if pool.Version == chain.VersionV2 {
+			continue
+		}
 
 		chainPrice := poolPriceToFloat(pp, pool)
 		log.Printf("price debug: pair=%s version=%s pool=%s token0=%s token1=%s baseToken=%s chainPrice=%.10f price0Per1=%.10f price1Per0=%.10f",
@@ -283,6 +303,20 @@ if pool.IsDerived {
 				continue
 			}
 			deviation = monitor.CalculateDeviation(chainPrice, derivedPrice)
+			// If the deployed pool was initialized with inverted price direction
+			// (e.g. deploy-v4.ts used ethPrice/btcPrice instead of btcPrice/ethPrice),
+			// chainPrice will be the inverse. Detect ratio >10x divergence and
+			// use the opposite PriceXPerY direction.
+			if ratio := chainPrice / derivedPrice; ratio > 10 || ratio < 0.1 {
+				log.Printf("inverted pool detected: pair=%s ratio=%.2f, trying opposite price direction", pool.Pair, ratio)
+				if pp.Token0 == pool.BaseToken {
+					chainPrice, _ = pp.Price1Per0.Float64()
+				} else {
+					chainPrice, _ = pp.Price0Per1.Float64()
+				}
+				deviation = monitor.CalculateDeviation(chainPrice, derivedPrice)
+				log.Printf("adjusted chainPrice=%.6f deviation=%.6f%%", chainPrice, deviation*100)
+			}
 			log.Printf("deviation debug: pair=%s version=%s isDerived=true ethUSDT=%.2f btcUSDT=%.2f derivedRef=%.10f chainPrice=%.10f deviation=%.6f%%",
 				pool.Pair, pool.Version, binancePrices["ETHUSDT"], binancePrices["BTCUSDT"], derivedPrice, chainPrice, deviation*100)
 		} else {

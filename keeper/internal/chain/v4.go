@@ -125,16 +125,15 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		price1Per0 = big.NewFloat(0)
 	}
 
-	p0Str, _ := price0Per1.Float64()
-	p1Str, _ := price1Per0.Float64()
-	log.Printf("V4 GetPoolPrice: pool=%s price0Per1=%.10f price1Per0=%.10f (token0=%s token1=%s)",
-		poolAddress.Hex(), p0Str, p1Str, poolKey.Currency0.Hex(), poolKey.Currency1.Hex())
-
-	// V4 requires currency0 < currency1. Sort to get actual on-chain token ordering.
 	sorted0, sorted1 := poolKey.Currency0, poolKey.Currency1
 	if sorted0.Hex() > sorted1.Hex() {
 		sorted0, sorted1 = sorted1, sorted0
 	}
+
+	p0Str, _ := price0Per1.Float64()
+	p1Str, _ := price1Per0.Float64()
+	log.Printf("V4 GetPoolPrice: pool=%s price0Per1=%.10f price1Per0=%.10f (token0=%s token1=%s)",
+		poolAddress.Hex(), p0Str, p1Str, sorted0.Hex(), sorted1.Hex())
 
 	return &PoolPrice{
 		PoolAddress: poolAddress,

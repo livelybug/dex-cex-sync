@@ -20,7 +20,7 @@ const erc20ApproveABI = `[{"constant":false,"inputs":[{"name":"spender","type":"
 
 const maxUint256Hex = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 
-func ApproveTokensForV4(ctx context.Context, rpcClient *ethclient.Client, tokenAddresses []common.Address, swapRouter common.Address, privateKey *ecdsa.PrivateKey, chainID *big.Int) error {
+func ApproveTokens(ctx context.Context, rpcClient *ethclient.Client, tokenAddresses []common.Address, spender common.Address, privateKey *ecdsa.PrivateKey, chainID *big.Int) error {
 	parsedABI, err := abi.JSON(strings.NewReader(erc20ApproveABI))
 	if err != nil {
 		return fmt.Errorf("failed to parse ERC20 approve ABI: %w", err)
@@ -34,7 +34,7 @@ func ApproveTokensForV4(ctx context.Context, rpcClient *ethclient.Client, tokenA
 	fromAddr := crypto.PubkeyToAddress(privateKey.PublicKey)
 
 	for _, tokenAddr := range tokenAddresses {
-		inputData, err := parsedABI.Pack("approve", swapRouter, maxAmount)
+		inputData, err := parsedABI.Pack("approve", spender, maxAmount)
 		if err != nil {
 			return fmt.Errorf("failed to pack approve for %s: %w", tokenAddr.Hex(), err)
 		}
@@ -73,7 +73,7 @@ func ApproveTokensForV4(ctx context.Context, rpcClient *ethclient.Client, tokenA
 			log.Printf("WARN: approve tx send failed for %s: %v", tokenAddr.Hex(), err)
 			continue
 		}
-		log.Printf("Approved %s for V4SwapRouter: tx=%s", tokenAddr.Hex(), signedTx.Hash().Hex())
+		log.Printf("Approved %s for %s: tx=%s", tokenAddr.Hex(), spender.Hex(), signedTx.Hash().Hex())
 	}
 
 	return nil

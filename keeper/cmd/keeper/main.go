@@ -90,14 +90,29 @@ func main() {
 	}
 
 	if cfg.UniswapV3.Factory != "" && cfg.UniswapV3.QuoterV2 != "" && cfg.UniswapV3.SwapRouter != "" {
+		v3SwapRouter := common.HexToAddress(cfg.UniswapV3.SwapRouter)
 		v3Client := chain.NewV3Client(
 			rpcClient,
 			common.HexToAddress(cfg.UniswapV3.Factory),
 			common.HexToAddress(cfg.UniswapV3.QuoterV2),
-			common.HexToAddress(cfg.UniswapV3.SwapRouter),
+			v3SwapRouter,
 		)
 		chainClients = append(chainClients, v3Client)
 		log.Println("V3 chain client initialized")
+
+		tokenAddrs := []common.Address{
+			common.HexToAddress(cfg.Tokens.BTCBeta),
+			common.HexToAddress(cfg.Tokens.ETHBeta),
+			common.HexToAddress(cfg.Tokens.USDTBeta),
+		}
+		chainID, err := rpcClient.ChainID(context.Background())
+		if err != nil {
+			log.Fatalf("Failed to get chain ID for V3 approvals: %v", err)
+		}
+		if err := chain.ApproveTokens(context.Background(), rpcClient, tokenAddrs, v3SwapRouter, privateKey, chainID); err != nil {
+			log.Fatalf("V3SwapRouter token approvals failed: %v", err)
+		}
+		log.Println("V3 token approvals completed")
 	}
 
 	if cfg.UniswapV4.PoolManager != "" && cfg.UniswapV4.SwapRouter != "" {
@@ -135,9 +150,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("Failed to get chain ID: %v", err)
 		}
-		if err := chain.ApproveTokensForV4(context.Background(), rpcClient, tokenAddrs, swapRouterAddr, privateKey, chainID); err != nil {
-			log.Printf("WARN: V4SwapRouter token approvals had errors: %v", err)
+		if err := chain.ApproveTokens(context.Background(), rpcClient, tokenAddrs, swapRouterAddr, privateKey, chainID); err != nil {
+			log.Fatalf("V4SwapRouter token approvals failed: %v", err)
 		}
+		log.Println("V4 token approvals completed")
 	}
 
 	log.Printf("Initialized %d chain client(s)", len(chainClients))

@@ -4,21 +4,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // Config holds all configuration for the Keeper application.
+// Runtime settings come from config.json; chain addresses come from contracts.json.
 type Config struct {
-	SepoliaRPCURL  string         `json:"sepolia_rpc_url"`
-	SepoliaWSURL   string         `json:"sepolia_ws_url"`
-	PrivateKey     string         `json:"private_key"`
-	KeeperAddress  string         `json:"keeper_address"`
-	SQLitePath     string         `json:"sqlite_path"`
-	APIPort        int            `json:"api_port"`
-	BinanceAPIURL  string         `json:"binance_api_url"`
-	Tokens         TokenConfig    `json:"tokens"`
-	UniswapV2      V2Config       `json:"uniswap_v2"`
-	UniswapV3      V3Config       `json:"uniswap_v3"`
-	UniswapV4      V4Config       `json:"uniswap_v4"`
+	SepoliaRPCURL string `json:"sepolia_rpc_url"`
+	SepoliaWSURL  string `json:"sepolia_ws_url"`
+	PrivateKey    string `json:"private_key"`
+	KeeperAddress string `json:"keeper_address"`
+	SQLitePath    string `json:"sqlite_path"`
+	APIPort       int    `json:"api_port"`
+	BinanceAPIURL string `json:"binance_api_url"`
+	ContractsPath string `json:"contracts_path"`
+
+	Tokens    TokenConfig    `json:"tokens"`
+	UniswapV2 V2Config       `json:"uniswap_v2"`
+	UniswapV3 V3Config       `json:"uniswap_v3"`
+	UniswapV4 V4Config       `json:"uniswap_v4"`
+
+	configFilePath string
 }
 
 // TokenConfig holds deployed token addresses.
@@ -60,18 +68,51 @@ type V4Config struct {
 	Pools       map[string]V4PoolConfig `json:"pools"`
 }
 
+// ContractsFile mirrors contracts.json structure (single source of truth for chain addresses).
+type ContractsFile struct {
+	Tokens struct {
+		BTCBeta  string `json:"btcBeta"`
+		USDTBeta string `json:"usdtBeta"`
+		ETHBeta  string `json:"ethBeta"`
+	} `json:"tokens"`
+	Pools struct {
+		V2 struct {
+			BTCUSDT string `json:"btcUsdt"`
+			ETHUSDT string `json:"ethUsdt"`
+			ETHBTC  string `json:"ethBtc"`
+		} `json:"v2"`
+		V3 struct {
+			BTCUSDT string `json:"btcUsdt"`
+			ETHUSDT string `json:"ethUsdt"`
+			ETHBTC  string `json:"ethBtc"`
+		} `json:"v3"`
+		V4 map[string]V4PoolConfig `json:"v4"`
+	} `json:"pools"`
+	Contracts struct {
+		V4SwapRouter  string `json:"v4SwapRouter"`
+		V4PoolManager string `json:"v4PoolManager"`
+		V4Quoter       string `json:"v4Quoter"`
+		V3SwapRouter  string `json:"v3SwapRouter"`
+		V2Factory     string `json:"v2Factory"`
+		V2Router      string `json:"v2Router"`
+		V3Factory     string `json:"v3Factory"`
+		V3Quoter      string `json:"v3Quoter"`
+	} `json:"contracts"`
+	Network string `json:"network"`
+}
+
 // DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() *Config {
 	return &Config{
 		APIPort:       8080,
 		SQLitePath:    "data/keeper.db",
 		BinanceAPIURL: "https://api.binance.com",
+		ContractsPath: "./contracts.json",
 	}
 }
 
-// Load reads configuration from a JSON file. If path is empty, the
-// CONFIG_PATH environment variable is used. If that is also empty,
-// defaults to "../deploy/config.json" (local dev from keeper/ dir).
+// Load reads configuration from a JSON file, then merges chain addresses
+// from contracts.json. KeeperAddress is derived from PrivateKey.
 func Load(path string) (*Config, error) {
 	if path == "" {
 		path = os.Getenv("CONFIG_PATH")
@@ -86,10 +127,12 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg := DefaultConfig()
+	cfg.configFilePath = path
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file %s: %w", path, err)
 	}
 
+	// Override runtime settings from environment.
 	if v := os.Getenv("SEPOLIA_RPC_URL"); v != "" {
 		cfg.SepoliaRPCURL = v
 	}
@@ -103,11 +146,102 @@ func Load(path string) (*Config, error) {
 		cfg.SQLitePath = v
 	}
 
+	// Derive keeper address from private key.
+	keeperAddr, err := deriveKeeperAddress(cfg.PrivateKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to derive keeper address: %w", err)
+	}
+	cfg.KeeperAddress = keeperAddr
+
+	// Load chain addresses from contracts.json.
+	if err := cfg.loadContracts(); err != nil {
+		return nil, fmt.Errorf("failed to load contracts: %w", err)
+	}
+
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
 	return cfg, nil
+}
+
+func deriveKeeperAddress(privateKeyHex string) (string, error) {
+	if privateKeyHex == "" {
+		return "", fmt.Errorf("private_key is required to derive keeper address")
+	}
+	pkHex := privateKeyHex
+	if len(pkHex) > 2 && (pkHex[:2] == "0x" || pkHex[:2] == "0X") {
+		pkHex = pkHex[2:]
+	}
+	privateKey, err := crypto.HexToECDSA(pkHex)
+	if err != nil {
+		return "", fmt.Errorf("invalid private key: %w", err)
+	}
+	address := crypto.PubkeyToAddress(privateKey.PublicKey)
+	return address.Hex(), nil
+}
+
+// loadContracts reads contracts.json and populates chain address fields.
+func (c *Config) loadContracts() error {
+	contractsPath := c.ContractsPath
+	if !filepath.IsAbs(contractsPath) {
+		contractsPath = filepath.Join(filepath.Dir(c.configFilePath), contractsPath)
+	}
+
+	data, err := os.ReadFile(contractsPath)
+	if err != nil {
+		return fmt.Errorf("failed to read contracts file %s: %w", contractsPath, err)
+	}
+
+	var cf ContractsFile
+	if err := json.Unmarshal(data, &cf); err != nil {
+		return fmt.Errorf("failed to parse contracts file %s: %w", contractsPath, err)
+	}
+
+	// Token addresses
+	c.Tokens = TokenConfig{
+		BTCBeta:  cf.Tokens.BTCBeta,
+		ETHBeta:  cf.Tokens.ETHBeta,
+		USDTBeta: cf.Tokens.USDTBeta,
+	}
+
+	// V2 addresses
+	c.UniswapV2 = V2Config{
+		Factory: cf.Contracts.V2Factory,
+		Router:  cf.Contracts.V2Router,
+		Pools: map[string]string{
+			"btc_usdt": cf.Pools.V2.BTCUSDT,
+			"eth_usdt": cf.Pools.V2.ETHUSDT,
+			"eth_btc":  cf.Pools.V2.ETHBTC,
+		},
+	}
+
+	// V3 addresses
+	c.UniswapV3 = V3Config{
+		Factory:    cf.Contracts.V3Factory,
+		QuoterV2:   cf.Contracts.V3Quoter,
+		SwapRouter: cf.Contracts.V3SwapRouter,
+		Pools: map[string]string{
+			"btc_usdt": cf.Pools.V3.BTCUSDT,
+			"eth_usdt": cf.Pools.V3.ETHUSDT,
+			"eth_btc":  cf.Pools.V3.ETHBTC,
+		},
+	}
+
+	// V4 addresses (convert camelCase keys to snake_case for consistency)
+	v4Pools := make(map[string]V4PoolConfig)
+	for key, pool := range cf.Pools.V4 {
+		snakeKey := camelToSnake(key)
+		v4Pools[snakeKey] = pool
+	}
+	c.UniswapV4 = V4Config{
+		PoolManager: cf.Contracts.V4PoolManager,
+		Quoter:      cf.Contracts.V4Quoter,
+		SwapRouter:  cf.Contracts.V4SwapRouter,
+		Pools:       v4Pools,
+	}
+
+	return nil
 }
 
 // validate checks that required fields are present.
@@ -119,19 +253,34 @@ func (c *Config) validate() error {
 		return fmt.Errorf("private_key is required")
 	}
 	if c.KeeperAddress == "" {
-		return fmt.Errorf("keeper_address is required")
+		return fmt.Errorf("keeper_address derivation failed")
 	}
 	if c.Tokens.BTCBeta == "" {
-		return fmt.Errorf("tokens.btc_beta is required")
+		return fmt.Errorf("tokens.btc_beta is required (check contracts.json)")
 	}
 	if c.Tokens.ETHBeta == "" {
-		return fmt.Errorf("tokens.eth_beta is required")
+		return fmt.Errorf("tokens.eth_beta is required (check contracts.json)")
 	}
 	if c.Tokens.USDTBeta == "" {
-		return fmt.Errorf("tokens.usdt_beta is required")
+		return fmt.Errorf("tokens.usdt_beta is required (check contracts.json)")
 	}
 	if c.APIPort <= 0 || c.APIPort > 65535 {
 		return fmt.Errorf("api_port must be between 1 and 65535")
 	}
 	return nil
+}
+
+func camelToSnake(s string) string {
+	var result []byte
+	for i, r := range s {
+		if r >= 'A' && r <= 'Z' {
+			if i > 0 {
+				result = append(result, '_')
+			}
+			result = append(result, byte(r+32))
+		} else {
+			result = append(result, byte(r))
+		}
+	}
+	return string(result)
 }

@@ -11,19 +11,19 @@ func TestQueryPriceHistory(t *testing.T) {
 	store := newTestStore(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if err := store.InsertPriceSnapshot("0xpool-old", "v3", "BTCUSDT", 68000, 67900, 0.15, 10, now.Add(-2*time.Hour)); err != nil {
+	if err := store.InsertPriceSnapshot("0xpool-old", "v3", "btc_usdt", 68000, 67900, 0.15, 10, now.Add(-2*time.Hour)); err != nil {
 		t.Fatalf("InsertPriceSnapshot() old error = %v", err)
 	}
-	if err := store.InsertPriceSnapshot("0xpool-a", "v3", "BTCUSDT", 69000, 68950, 0.07, 11, now.Add(-50*time.Minute)); err != nil {
+	if err := store.InsertPriceSnapshot("0xpool-a", "v3", "btc_usdt", 69000, 68950, 0.07, 11, now.Add(-50*time.Minute)); err != nil {
 		t.Fatalf("InsertPriceSnapshot() pool-a error = %v", err)
 	}
-	if err := store.InsertPriceSnapshot("0xpool-b", "v4", "ETHUSDT", 3500, 3495, 0.14, 12, now.Add(-10*time.Minute)); err != nil {
+	if err := store.InsertPriceSnapshot("0xpool-b", "v4", "eth_usdt", 3500, 3495, 0.14, 12, now.Add(-10*time.Minute)); err != nil {
 		t.Fatalf("InsertPriceSnapshot() pool-b error = %v", err)
 	}
 
 	tests := []struct {
 		name        string
-		poolAddress string
+		poolVersion string
 		pair        string
 		hours       int
 		wantPools   []string
@@ -34,14 +34,20 @@ func TestQueryPriceHistory(t *testing.T) {
 			wantPools: []string{"0xpool-a", "0xpool-b"},
 		},
 		{
-			name:        "filters by pool",
-			poolAddress: "0xpool-a",
+			name:        "filters by pool version",
+			poolVersion: "v3",
 			hours:       1,
 			wantPools:   []string{"0xpool-a"},
 		},
 		{
 			name:      "filters by pair",
-			pair:      "ETHUSDT",
+			pair:      "eth_usdt",
+			hours:     1,
+			wantPools: []string{"0xpool-b"},
+		},
+		{
+			name:      "pair normalization from frontend format",
+			pair:      "ETH-USDT",
 			hours:     1,
 			wantPools: []string{"0xpool-b"},
 		},
@@ -54,7 +60,7 @@ func TestQueryPriceHistory(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rows, err := store.QueryPriceHistory(tt.poolAddress, tt.pair, tt.hours)
+			rows, err := store.QueryPriceHistory(tt.poolVersion, tt.pair, tt.hours)
 			if err != nil {
 				t.Fatalf("QueryPriceHistory() error = %v", err)
 			}
@@ -165,11 +171,11 @@ func TestGetLatestPriceSnapshots(t *testing.T) {
 		blockNumber uint64
 		timestamp   time.Time
 	}{
-		{"0xpool-a", "v3", "BTCUSDT", 10, now.Add(-2 * time.Hour)},
-		{"0xpool-a", "v3", "BTCUSDT", 20, now.Add(-1 * time.Hour)},
-		{"0xpool-a", "v4", "ETHUSDT", 30, now.Add(-30 * time.Minute)},
-		{"0xpool-b", "v4", "ETHUSDT", 40, now.Add(-45 * time.Minute)},
-		{"0xpool-b", "v4", "ETHUSDT", 50, now.Add(-15 * time.Minute)},
+		{"0xpool-a", "v3", "btc_usdt", 10, now.Add(-2 * time.Hour)},
+		{"0xpool-a", "v3", "btc_usdt", 20, now.Add(-1 * time.Hour)},
+		{"0xpool-a", "v4", "eth_usdt", 30, now.Add(-30 * time.Minute)},
+		{"0xpool-b", "v4", "eth_usdt", 40, now.Add(-45 * time.Minute)},
+		{"0xpool-b", "v4", "eth_usdt", 50, now.Add(-15 * time.Minute)},
 	}
 
 	for _, insertion := range insertions {
@@ -193,9 +199,9 @@ func TestGetLatestPriceSnapshots(t *testing.T) {
 	}
 
 	wantBlocks := map[string]uint64{
-		"0xpool-a|BTCUSDT": 20,
-		"0xpool-a|ETHUSDT": 30,
-		"0xpool-b|ETHUSDT": 50,
+		"0xpool-a|btc_usdt": 20,
+		"0xpool-a|eth_usdt": 30,
+		"0xpool-b|eth_usdt": 50,
 	}
 	for key, want := range wantBlocks {
 		if gotBlocks[key] != want {

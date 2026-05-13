@@ -158,11 +158,13 @@ func (s *Store) InsertCorrectionLog(
 	return nil
 }
 
-// GetLastScannedBlock returns the highest block number scanned for swap events.
-// Returns 0 if no blocks have been scanned yet.
+// GetLastScannedBlock returns the highest block number seen by the keeper.
+// Queries price_snapshots (written every block) rather than swap_events
+// (which only tracks V2 user swaps and may be empty).
+// Returns 0 if no blocks have been processed yet.
 func (s *Store) GetLastScannedBlock() (uint64, error) {
 	var block sql.NullInt64
-	err := s.db.QueryRow("SELECT MAX(block_number) FROM swap_events").Scan(&block)
+	err := s.db.QueryRow("SELECT MAX(block_number) FROM price_snapshots").Scan(&block)
 	if err != nil {
 		return 0, fmt.Errorf("failed to get last scanned block: %w", err)
 	}

@@ -31,7 +31,7 @@ const EXPLORER_URL = 'https://sepolia.etherscan.io/tx'
 // ---------------------------------------------------------------------------
 
 export function TransactionHistory() {
-  const { account } = useWalletContext()
+  const { account, isConnected } = useWalletContext()
   const [transactions, setTransactions] = useState<TransactionEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -61,7 +61,14 @@ export function TransactionHistory() {
   if (loading) return <div className="data-table__loading">Loading...</div>
   if (error) return <div className="data-table__error">{error}</div>
   if (transactions.length === 0) {
-    return <div className="data-table__empty">No transactions found</div>
+    return (
+      <div className="data-table__empty">
+        <p>No transactions found</p>
+        {!isConnected && (
+          <p className="data-table__hint">Connect your wallet and perform a swap to see your transaction history.</p>
+        )}
+      </div>
+    )
   }
 
   return (

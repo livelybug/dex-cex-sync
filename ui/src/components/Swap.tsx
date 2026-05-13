@@ -22,7 +22,9 @@ interface SwapState {
   quote: string
   step: SwapStep
   error: string | null
+  errorSource: 'quote' | 'action' | null
   txHash: string | null
+  allowance: bigint | null
 }
 
 const SWAP_TOKENS = ['btcBeta', 'usdtBeta', 'ethBeta'] as const
@@ -41,7 +43,9 @@ export function Swap() {
     quote: '',
     step: 'idle',
     error: null,
+    errorSource: null,
     txHash: null,
+    allowance: null,
   })
 
   const flipTokens = useCallback(() => {
@@ -53,8 +57,25 @@ export function Swap() {
       quote: '',
       step: 'idle',
       error: null,
+      errorSource: null,
+      allowance: null,
     }))
   }, [])
+
+  const checkAllowance = useCallback(async () => {
+    if (!signer || !account) {
+      setState((s) => ({ ...s, allowance: null }))
+      return
+    }
+
+    try {
+      const token = new Contract(state.tokenIn.address, ERC20_ABI, signer)
+      const currentAllowance: bigint = await token.allowance(account, V2_ROUTER_ADDRESS)
+      setState((s) => ({ ...s, allowance: currentAllowance }))
+    } catch {
+      setState((s) => ({ ...s, allowance: null }))
+    }
+  }, [account, signer, state.tokenIn.address])
 
   const fetchQuote = useCallback(async () => {
     if (!signer || !state.amountIn || parseFloat(state.amountIn) <= 0) {
@@ -62,7 +83,7 @@ export function Swap() {
       return
     }
 
-    setState((s) => ({ ...s, step: 'loading_quote', error: null }))
+    setState((s) => ({ ...s, step: 'loading_quote' }))
 
     try {
       const router = new Contract(V2_ROUTER_ADDRESS, UNISWAP_V2_ROUTER_ABI, signer)
@@ -70,12 +91,32 @@ export function Swap() {
       const path = [state.tokenIn.address, state.tokenOut.address]
       const amounts: bigint[] = await router.getAmountsOut(amountInWei, path)
       const quoteFormatted = formatUnits(amounts[1], state.tokenOut.decimals)
-      setState((s) => ({ ...s, quote: quoteFormatted, step: 'idle' }))
+      setState((s) => ({
+        ...s,
+        quote: quoteFormatted,
+        step: 'idle',
+        error: s.errorSource === 'quote' ? null : s.error,
+        errorSource: s.errorSource === 'quote' ? null : s.errorSource,
+      }))
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to fetch quote'
-      setState((s) => ({ ...s, quote: '', step: 'idle', error: msg }))
+      setState((s) => ({
+        ...s,
+        quote: '',
+        step: 'idle',
+        error: msg,
+        errorSource: 'quote',
+      }))
     }
   }, [signer, state.amountIn, state.tokenIn, state.tokenOut])
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void checkAllowance()
+    }, 500)
+
+    return () => clearTimeout(timer)
+  }, [checkAllowance, state.amountIn, state.tokenIn, account])
 
   useEffect(() => {
     const timer = setTimeout(fetchQuote, 400)
@@ -92,28 +133,41 @@ export function Swap() {
       const amountInWei = parseUnits(state.amountIn, state.tokenIn.decimals)
       const tx = await token.approve(V2_ROUTER_ADDRESS, amountInWei)
       await tx.wait()
-      setState((s) => ({ ...s, step: 'idle' }))
+      await checkAllowance()
+      setState((s) => ({ ...s, step: 'idle', error: null, errorSource: null }))
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Approve failed'
-      setState((s) => ({ ...s, step: 'idle', error: msg }))
+      setState((s) => ({ ...s, step: 'idle', error: msg, errorSource: 'action' }))
     }
-  }, [signer, state.amountIn, state.tokenIn])
+  }, [checkAllowance, signer, state.amountIn, state.tokenIn])
+
+  let amountInWei: bigint | null = null
+  if (state.amountIn && parseFloat(state.amountIn) > 0) {
+    try {
+      amountInWei = parseUnits(state.amountIn, state.tokenIn.decimals)
+    } catch {
+      amountInWei = null
+    }
+  }
+
+  const needsApproval = amountInWei !== null && state.allowance !== null && amountInWei > state.allowance
 
   const executeSwap = useCallback(async () => {
-    if (!signer || !state.amountIn || !state.quote) return
+    if (!signer || !state.amountIn || !state.quote || needsApproval) return
 
     setState((s) => ({ ...s, step: 'swapping', error: null }))
 
     try {
       const token = new Contract(state.tokenIn.address, ERC20_ABI, signer)
-      const amountInWei = parseUnits(state.amountIn, state.tokenIn.decimals)
+      const amountInWeiLocal = parseUnits(state.amountIn, state.tokenIn.decimals)
       const allowance: bigint = await token.allowance(account!, V2_ROUTER_ADDRESS)
 
-      if (allowance < amountInWei) {
+      if (allowance < amountInWeiLocal) {
         setState((s) => ({
           ...s,
           step: 'idle',
           error: 'Insufficient allowance. Please approve first.',
+          errorSource: 'action',
         }))
         return
       }
@@ -124,7 +178,7 @@ export function Swap() {
       const deadline = Math.floor(Date.now() / 1000) + 1200
 
       const tx = await router.swapExactTokensForTokens(
-        amountInWei,
+        amountInWeiLocal,
         minOutWithSlippage,
         [state.tokenIn.address, state.tokenOut.address],
         account,
@@ -138,24 +192,32 @@ export function Swap() {
         txHash: tx.hash,
         amountIn: '',
         quote: '',
+        error: null,
+        errorSource: null,
       }))
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Swap failed'
-      setState((s) => ({ ...s, step: 'idle', error: msg }))
+      setState((s) => ({ ...s, step: 'idle', error: msg, errorSource: 'action' }))
     }
-  }, [signer, state.amountIn, state.quote, state.tokenIn, state.tokenOut, account])
+  }, [needsApproval, signer, state.amountIn, state.quote, state.tokenIn, state.tokenOut, account])
 
   const buttonDisabled =
     !isConnected ||
     !state.amountIn ||
     parseFloat(state.amountIn) <= 0 ||
-    state.step !== 'idle'
+    state.allowance === null ||
+    state.step !== 'idle' ||
+    needsApproval
 
   const buttonLabel = !isConnected
     ? 'Connect Wallet'
     : !state.amountIn
       ? 'Enter Amount'
-      : state.step === 'loading_quote'
+      : state.allowance === null
+        ? 'Checking Allowance...'
+        : needsApproval
+          ? 'Approve First'
+          : state.step === 'loading_quote'
         ? 'Loading Quote...'
         : state.step === 'approving'
           ? 'Approving...'
@@ -208,6 +270,9 @@ export function Swap() {
                     tokenIn: token,
                     amountIn: '',
                     quote: '',
+                    allowance: null,
+                    error: null,
+                    errorSource: null,
                   }))
                 }
               }}
@@ -261,6 +326,8 @@ export function Swap() {
                     ...s,
                     tokenOut: token,
                     quote: '',
+                    error: null,
+                    errorSource: null,
                   }))
                 }
               }}
@@ -308,7 +375,7 @@ export function Swap() {
 
         {/* Action buttons */}
         <div className="swap-actions">
-          {isConnected && state.amountIn && parseFloat(state.amountIn) > 0 && (
+          {isConnected && state.amountIn && amountInWei !== null && needsApproval && (
             <button
               className="btn btn--secondary swap-actions__approve"
               onClick={approve}
