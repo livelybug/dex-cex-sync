@@ -1,12 +1,12 @@
-import { ethers } from "hardhat";
-import { readFileSync, existsSync } from "fs";
+import { ethers, NonceManager } from "hardhat";
+import { readFileSync, writeFileSync, existsSync } from "fs";
 import { join } from "path";
 
 // ---------------------------------------------------------------------------
 // Addresses (can be overridden via environment variables)
 // ---------------------------------------------------------------------------
 const V2_ROUTER_ADDR =
-  process.env.V2_ROUTER || "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D";
+  process.env.V2_ROUTER || "0xeE567Fe1712Faf6149d80dA1E6934E354124CfE3";
 const V3_FACTORY_ADDR =
   process.env.V3_FACTORY || "0x0227628f3F023bb0B980b67D528571c95c6DaC1c";
 const V3_POSITION_MANAGER_ADDR =
@@ -25,7 +25,19 @@ const ERC20_ABI = [
   "function approve(address spender, uint256 amount) external returns (bool)",
   "function balanceOf(address account) external view returns (uint256)",
   "function decimals() external view returns (uint8)",
+  "function allowance(address owner, address spender) external view returns (uint256)",
 ];
+
+async function ensureApproval(
+  token: ethers.Contract,
+  spender: string,
+  amount: bigint
+): Promise<void> {
+  const owner = await token.runner!.getAddress();
+  const currentAllowance = await token.allowance(owner, spender);
+  if (currentAllowance >= amount) return;
+  await (await token.approve(spender, amount)).wait();
+}
 
 const V2_FACTORY_ABI = [
   "function getPair(address tokenA, address tokenB) external view returns (address pair)",
@@ -46,9 +58,11 @@ const V3_POSITION_MANAGER_ABI = [
   "function mint(tuple(address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint256 amount0Desired, uint256 amount1Desired, uint256 amount0Min, uint256 amount1Min, address recipient, uint256 deadline) params) external payable returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
 ];
 
+// V4 PoolManager ABI: V4 has NO getPool(address,address,uint24). 
+// Pool check uses getSlot0(bytes32 poolId).
 const V4_POOL_MANAGER_ABI = [
-  "function initialize(address token0, address token1, uint24 fee, uint160 sqrtPriceX96) external",
-  "function getPool(address token0, address token1, uint24 fee) external view returns (address)",
+  "function getSlot0(bytes32 poolId) external view returns (uint160 sqrtPriceX96, int24 tick, uint24, uint24)",
+  "function unlock(bytes calldata data) external returns (bytes memory)",
 ];
 
 // ---------------------------------------------------------------------------
@@ -171,8 +185,8 @@ async function main(): Promise<void> {
 
   const decimals: Record<string, number> = {};
   for (const t of tokens) {
-    const contract = new ethers.Contract(t.address, ERC20_ABI, deployer);
-    decimals[t.symbol] = Number(await contract.decimals());
+    // All tokens use 18 decimals — hardcoded to avoid RPC issues
+    decimals[t.symbol] = 18;
   }
 
   const poolPairs: PoolConfig[] = [
@@ -246,9 +260,9 @@ async function main(): Promise<void> {
     const amountA = LIQ_AMOUNTS[pair.tokenA.symbol];
     const amountB = LIQ_AMOUNTS[pair.tokenB.symbol];
 
-    console.log("  Approving tokens for V2 Router...");
-    await (await tokenAContract.approve(V2_ROUTER_ADDR, amountA)).wait();
-    await (await tokenBContract.approve(V2_ROUTER_ADDR, amountB)).wait();
+    console.log("  Checking token approvals for V2 Router...");
+    await ensureApproval(tokenAContract, V2_ROUTER_ADDR, amountA);
+    await ensureApproval(tokenBContract, V2_ROUTER_ADDR, amountB);
 
     const deadline = Math.floor(Date.now() / 1000) + 1200;
     console.log(
@@ -294,9 +308,9 @@ async function main(): Promise<void> {
   console.log(`\nBinance prices: BTC/USDT = ${btcPrice}, ETH/USDT = ${ethPrice}`);
 
   const pairPrices: Record<string, number> = {
-    btcusdtb: btcPrice,
-    ethusdtb: ethPrice,
-    ethbtcb: btcPrice > 0 && ethPrice > 0 ? ethPrice / btcPrice : 0,
+    btcbusdtb: btcPrice,
+    ethbusdtb: ethPrice,
+    ethbbtcb: btcPrice > 0 && ethPrice > 0 ? ethPrice / btcPrice : 0,
   };
 
   for (const pair of poolPairs) {
@@ -360,6 +374,23 @@ async function main(): Promise<void> {
       console.log("  Using full-range (no Binance price)");
     }
 
+    // Initialize pool if needed (first mint requires pool to be initialized)
+    const poolContract = new ethers.Contract(poolAddr, [
+      "function slot0() external view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint32 feeProtocol, bool unlocked)",
+      "function initialize(uint160 sqrtPriceX96) external",
+      "function tickSpacing() external view returns (int24)",
+    ], deployer);
+    const slot0State = await poolContract.slot0();
+    if (slot0State.sqrtPriceX96 === 0n) {
+      console.log("  Initializing pool...");
+      await (await poolContract.initialize(sqrtPriceX96)).wait();
+      console.log("  Pool initialized.");
+    }
+
+    const tickSpacing = Number(await poolContract.tickSpacing());
+    tickLower = alignTick(tickLower, tickSpacing);
+    tickUpper = alignTick(tickUpper, tickSpacing);
+
     const tokenAContract = new ethers.Contract(
       pair.tokenA.address,
       ERC20_ABI,
@@ -374,13 +405,9 @@ async function main(): Promise<void> {
     const amountA = LIQ_AMOUNTS[pair.tokenA.symbol];
     const amountB = LIQ_AMOUNTS[pair.tokenB.symbol];
 
-    console.log("  Approving tokens for V3 Position Manager...");
-    await (
-      await tokenAContract.approve(V3_POSITION_MANAGER_ADDR, amountA)
-    ).wait();
-    await (
-      await tokenBContract.approve(V3_POSITION_MANAGER_ADDR, amountB)
-    ).wait();
+    console.log("  Checking token approvals for V3 Position Manager...");
+    await ensureApproval(tokenAContract, V3_POSITION_MANAGER_ADDR, amountA);
+    await ensureApproval(tokenBContract, V3_POSITION_MANAGER_ADDR, amountB);
 
     const deadline = Math.floor(Date.now() / 1000) + 1200;
     console.log(
@@ -412,85 +439,107 @@ async function main(): Promise<void> {
   }
 
   // =========================================================================
-  // V4 POOLS
+  // V4 POOLS (via unlock callback pattern)
   // =========================================================================
   console.log("\n========== V4 Pools ==========");
 
   const v4PoolAddrs: Record<string, string> = {};
 
-  try {
-    const v4PoolManager = new ethers.Contract(
-      V4_POOL_MANAGER_ADDR,
-      V4_POOL_MANAGER_ABI,
-      deployer
+  // Deploy V4Initializer (minimal contract that calls V4 PoolManager.initialize
+  // through the required unlock callback pattern)
+  console.log("\nDeploying V4 pool initializer...");
+  const V4Initializer = await ethers.getContractFactory("V4Initializer");
+  const v4Initializer = await V4Initializer.deploy(V4_POOL_MANAGER_ADDR);
+  await v4Initializer.waitForDeployment();
+  const v4InitializerAddr = await v4Initializer.getAddress();
+  console.log(`  V4 Initializer: ${v4InitializerAddr}`);
+
+  const v4PoolManager = new ethers.Contract(
+    V4_POOL_MANAGER_ADDR,
+    V4_POOL_MANAGER_ABI,
+    deployer
+  );
+
+  for (const pair of poolPairs) {
+    console.log(`\n--- ${pair.label} (V4) ---`);
+    const { token0, token1 } = sortTokens(
+      pair.tokenA.address,
+      pair.tokenB.address
     );
 
-    for (const pair of poolPairs) {
-      console.log(`\n--- ${pair.label} (V4) ---`);
-      const { token0, token1 } = sortTokens(
-        pair.tokenA.address,
-        pair.tokenB.address
+    const v4Fee = 3000;
+    const tickSpacing = 60;
+    
+    // V4 PoolId = keccak256(abi.encode(currency0, currency1, fee, tickSpacing, hooks))
+    // IMPORTANT: V4 uses abi.encode (32-byte padded), NOT abi.encodePacked
+    const poolId = ethers.keccak256(
+      ethers.AbiCoder.defaultAbiCoder().encode(
+        ["address", "address", "uint24", "int24", "address"],
+        [token0, token1, v4Fee, tickSpacing, ethers.ZeroAddress]
+      )
+    );
+
+    // Check if pool already exists via getSlot0 (sqrtPriceX96 != 0)
+    try {
+      const slot0 = await v4PoolManager.getSlot0(poolId);
+      if (slot0.sqrtPriceX96 !== 0n) {
+        console.log(`  Pool already initialized (tick=${slot0.tick})`);
+        const key = pair.label.replace("/", "").toLowerCase();
+        v4PoolAddrs[key] = poolId; // store poolId, not address
+        continue;
+      }
+    } catch {
+      // getSlot0 may not be available; proceed to initialize
+    }
+
+    const key = pair.label.replace("/", "").toLowerCase();
+    const priceKey = key as keyof typeof pairPrices;
+    const currentPrice = pairPrices[priceKey] || 0;
+
+    let sqrtPriceX96: bigint;
+    if (currentPrice > 0) {
+      const d0 = decimals[pair.tokenA.symbol];
+      const d1 = decimals[pair.tokenB.symbol];
+      const token0IsA =
+        pair.tokenA.address.toLowerCase() === token0.toLowerCase();
+      const token0Dec = token0IsA ? d0 : d1;
+      const token1Dec = token0IsA ? d1 : d0;
+      const priceToken1PerToken0 = token0IsA
+        ? currentPrice
+        : 1 / currentPrice;
+      sqrtPriceX96 = priceToSqrtPriceX96(
+        priceToken1PerToken0,
+        token0Dec,
+        token1Dec
       );
+    } else {
+      sqrtPriceX96 = BigInt("79228162514264337593543950336");
+    }
 
-      const v4Fee = 3000;
+    try {
+      console.log("  Initializing V4 pool...");
+      const tx = await v4Initializer.initializePool(
+        token0,
+        token1,
+        v4Fee,
+        60, // tickSpacing for 0.30% fee tier
+        sqrtPriceX96
+      );
+      await tx.wait();
+      console.log(`  V4 pool initialized. Tx: ${tx.hash}`);
 
-      try {
-        const existingPool = await v4PoolManager.getPool(token0, token1, v4Fee);
-        if (existingPool !== ethers.ZeroAddress) {
-          console.log(`  Pool already exists: ${existingPool}`);
-          const key = pair.label.replace("/", "").toLowerCase();
-          v4PoolAddrs[key] = existingPool;
-          continue;
-        }
-      } catch {
-        // getPool may not be available
-      }
-
-      const key = pair.label.replace("/", "").toLowerCase();
-      const priceKey = key as keyof typeof pairPrices;
-      const currentPrice = pairPrices[priceKey] || 0;
-
-      let sqrtPriceX96: bigint;
-      if (currentPrice > 0) {
-        const d0 = decimals[pair.tokenA.symbol];
-        const d1 = decimals[pair.tokenB.symbol];
-        const token0IsA =
-          pair.tokenA.address.toLowerCase() === token0.toLowerCase();
-        const token0Dec = token0IsA ? d0 : d1;
-        const token1Dec = token0IsA ? d1 : d0;
-        const priceToken1PerToken0 = token0IsA
-          ? currentPrice
-          : 1 / currentPrice;
-        sqrtPriceX96 = priceToSqrtPriceX96(
-          priceToken1PerToken0,
-          token0Dec,
-          token1Dec
-        );
+      // V4: pools identified by PoolId, not address
+      v4PoolAddrs[key] = poolId;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // PoolAlreadyInitialized (0x7983c051) — pool was initialized in previous run
+      if (msg.includes("7983c051") || msg.includes("PoolAlreadyInitialized")) {
+        console.log(`  V4 pool already initialized.`);
+        v4PoolAddrs[key] = poolId;
       } else {
-        sqrtPriceX96 = BigInt("79228162514264337593543950336");
-      }
-
-      try {
-        console.log("  Initializing V4 pool...");
-        const tx = await v4PoolManager.initialize(
-          token0,
-          token1,
-          v4Fee,
-          sqrtPriceX96
-        );
-        await tx.wait();
-        console.log(`  V4 pool initialized.`);
-
-        const poolAddr = await v4PoolManager.getPool(token0, token1, v4Fee);
-        v4PoolAddrs[key] = poolAddr;
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
         console.error(`  V4 pool init failed: ${msg}`);
       }
     }
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`V4 Pool Manager unavailable: ${msg}`);
   }
 
   // =========================================================================
@@ -509,6 +558,33 @@ async function main(): Promise<void> {
   for (const [key, addr] of Object.entries(v4PoolAddrs)) {
     console.log(`  ${key}: ${addr}`);
   }
+  // =========================================================================
+  // Save pools.json for export-config.ts
+  // =========================================================================
+  const KEY_MAP: Record<string, string> = {
+    btcbusdtb: "btcUsdt",
+    ethbusdtb: "ethUsdt",
+    ethbbtcb: "ethBtc",
+  };
+
+  const remapKeys = (obj: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      out[KEY_MAP[k] || k] = v;
+    }
+    return out;
+  };
+
+  const poolsOutput = {
+    pools: {
+      v2: remapKeys(v2PoolAddrs),
+      v3: remapKeys(v3PoolAddrs),
+      v4: remapKeys(v4PoolAddrs),
+    },
+  };
+  const poolsPath = join(__dirname, "..", "pools.json");
+  writeFileSync(poolsPath, JSON.stringify(poolsOutput, null, 2));
+  console.log(`\nPool addresses saved to: ${poolsPath}`);
 }
 
 main().catch((error) => {

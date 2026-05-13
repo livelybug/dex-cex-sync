@@ -62,7 +62,7 @@ async function main(): Promise<void> {
   const ethContract = new ethers.Contract(addrs.eth, TOKEN_ABI, deployer);
 
   // Mint amounts for Keeper
-  const BTCB_KEEPER = ethers.parseUnits("8000000", 18);
+  const BTCB_KEEPER = ethers.parseUnits("4999000", 18);
   const ETHB_KEEPER = ethers.parseUnits("400000000", 18);
   const USDTB_KEEPER = ethers.parseUnits("400000000", 18);
 
@@ -81,16 +81,18 @@ async function main(): Promise<void> {
   // =========================================================================
   console.log("\n========== Minting to Keeper ==========");
 
-  console.log(`Minting 8,000,000 BTCB to keeper...`);
-  await (await btcContract.mint(keeperAddr, BTCB_KEEPER)).wait();
+  const gasOpts = { gasLimit: 200000 };
+
+  console.log(`Minting 4,999,000 BTCB to keeper...`);
+  await (await btcContract.mint(keeperAddr, BTCB_KEEPER, gasOpts)).wait();
   console.log(`  Balance: ${ethers.formatUnits(await btcContract.balanceOf(keeperAddr), 18)}`);
 
   console.log(`Minting 400,000,000 USDTB to keeper...`);
-  await (await usdtContract.mint(keeperAddr, USDTB_KEEPER)).wait();
+  await (await usdtContract.mint(keeperAddr, USDTB_KEEPER, gasOpts)).wait();
   console.log(`  Balance: ${ethers.formatUnits(await usdtContract.balanceOf(keeperAddr), 18)}`);
 
   console.log(`Minting 400,000,000 ETHB to keeper...`);
-  await (await ethContract.mint(keeperAddr, ETHB_KEEPER)).wait();
+  await (await ethContract.mint(keeperAddr, ETHB_KEEPER, gasOpts)).wait();
   console.log(`  Balance: ${ethers.formatUnits(await ethContract.balanceOf(keeperAddr), 18)}`);
 
   // =========================================================================
@@ -100,15 +102,15 @@ async function main(): Promise<void> {
     console.log("\n========== Minting to Test Account ==========");
 
     console.log(`Minting 0.1 BTCB to test account...`);
-    await (await btcContract.mint(testAddr, BTCB_TEST)).wait();
+    await (await btcContract.mint(testAddr, BTCB_TEST, gasOpts)).wait();
     console.log(`  Balance: ${ethers.formatUnits(await btcContract.balanceOf(testAddr), 18)}`);
 
     console.log(`Minting 20,000 USDTB to test account...`);
-    await (await usdtContract.mint(testAddr, USDTB_TEST)).wait();
+    await (await usdtContract.mint(testAddr, USDTB_TEST, gasOpts)).wait();
     console.log(`  Balance: ${ethers.formatUnits(await usdtContract.balanceOf(testAddr), 18)}`);
 
     console.log(`Minting 10 ETHB to test account...`);
-    await (await ethContract.mint(testAddr, ETHB_TEST)).wait();
+    await (await ethContract.mint(testAddr, ETHB_TEST, gasOpts)).wait();
     console.log(`  Balance: ${ethers.formatUnits(await ethContract.balanceOf(testAddr), 18)}`);
   }
 
@@ -119,19 +121,19 @@ async function main(): Promise<void> {
 
   const deployerBtc = await btcContract.balanceOf(deployer.address);
   if (deployerBtc < DEPLOYER_BTC) {
-    await (await btcContract.mint(deployer.address, DEPLOYER_BTC)).wait();
+    await (await btcContract.mint(deployer.address, DEPLOYER_BTC, gasOpts)).wait();
     console.log(`Deployer BTCB: ${ethers.formatUnits(await btcContract.balanceOf(deployer.address), 18)}`);
   }
 
   const deployerUsdt = await usdtContract.balanceOf(deployer.address);
   if (deployerUsdt < DEPLOYER_USDT) {
-    await (await usdtContract.mint(deployer.address, DEPLOYER_USDT)).wait();
+    await (await usdtContract.mint(deployer.address, DEPLOYER_USDT, gasOpts)).wait();
     console.log(`Deployer USDTB: ${ethers.formatUnits(await usdtContract.balanceOf(deployer.address), 18)}`);
   }
 
   const deployerEth = await ethContract.balanceOf(deployer.address);
   if (deployerEth < DEPLOYER_ETH) {
-    await (await ethContract.mint(deployer.address, DEPLOYER_ETH)).wait();
+    await (await ethContract.mint(deployer.address, DEPLOYER_ETH, gasOpts)).wait();
     console.log(`Deployer ETHB: ${ethers.formatUnits(await ethContract.balanceOf(deployer.address), 18)}`);
   }
 
