@@ -14,17 +14,9 @@ async function main() {
   const swapRouterAddr = await swapRouter.getAddress();
   console.log(`  V4SwapRouter deployed: ${swapRouterAddr}`);
 
-  // Transfer ownership to Keeper EOA
-  const keeperAddr = process.env.KEEPER_ADDR;
-  if (keeperAddr && keeperAddr !== deployer.address) {
-    console.log(`\nTransferring ownership to Keeper: ${keeperAddr}`);
-    const tx = await swapRouter.transferOwnership(keeperAddr);
-    await tx.wait();
-    console.log(`  ✅ Ownership transferred`);
-  } else {
-    console.log(`\n⚠️  Deployer is the owner. Transfer ownership to Keeper manually:`);
-    console.log(`  await swapRouter.transferOwnership("${keeperAddr || "KEEPER_ADDRESS"}")`);
-  }
+// Deployer is the owner — no transfer needed since PRIVATE_KEY matches KEEPER_ADDR
+  console.log(`\n  Owner (deployer): ${deployer.address}`);
+  console.log('\n⚠️  No ownership transfer needed — deployer is the Keeper.');
 
   console.log("\n=== Deployment Summary ===");
   console.log(`  V4SwapRouter: ${swapRouterAddr}`);
