@@ -1,0 +1,21 @@
+{
+  "tokens": {
+    "btcBeta": "0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B",
+    "usdtBeta": "0x921368666E8BeaD92fE8548C1F95004e3f1AF07e",
+    "ethBeta": "0x6406e1F75E487bDb1bCE15AB5274DAA4c1f9Eb14"
+  },
+  "pools": {
+    "v2": {
+      "btcUsdt": "0xF12Ff16672469b6F8bc8EAF6179f231B752eCAd4",
+      "ethUsdt": "0x55E172BCCf03ac78B8D658f31Be59F0177E0B299",
+      "ethBtc": "0x560f84fEe784b27D6660D0A6424732dbC413CdEA"
+    },
+    "v3": {
+      "btcUsdt": "0xe2F57390C759065159DA0fe8391C0c88964C8085",
+      "ethUsdt": "0x2D616A6409E9cb3345b0C97711A57c69c77b2247",
+      "ethBtc": "0x3562a2cBdD65999fC3e112Dd67eEFb0e78ac213e"
+    },
+    "v4": {}
+  },
+  "network": "sepolia"
+}

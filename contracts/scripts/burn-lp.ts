@@ -12,6 +12,7 @@ const ERC20_ABI = [
 const ERC721_ABI = [
   "function balanceOf(address) external view returns (uint256)",
   "function safeTransferFrom(address from, address to, uint256 tokenId) external",
+  "function tokenOfOwnerByIndex(address owner, uint256 index) external view returns (uint256)",
 ];
 
 interface ContractsFile {
@@ -41,13 +42,12 @@ async function main(): Promise<void> {
   const [deployer] = await ethers.getSigners();
   console.log("Burning LP tokens with account:", deployer.address);
 
-  const contracts = loadContracts();
-
   // =========================================================================
   // V2 LP Burn - transfer ERC20 LP tokens to dead address
   // =========================================================================
   console.log("\n========== V2 LP Burn ==========");
 
+  const contracts = loadContracts();
   if (contracts.pools.v2) {
     for (const [pair, pairAddr] of Object.entries(contracts.pools.v2)) {
       console.log(`\n--- ${pair} (V2) ---`);
@@ -73,7 +73,7 @@ async function main(): Promise<void> {
   }
 
   // =========================================================================
-  // V3 LP Burn - transfer ERC721 NFT to dead address
+  // V3 LP Burn - discover and transfer ERC721 NFTs to dead address
   // =========================================================================
   console.log("\n========== V3 LP (NFT) Burn ==========");
 
@@ -81,15 +81,30 @@ async function main(): Promise<void> {
     process.env.V3_NFT_MANAGER || "0x1238536071E1c677A632429e3655c799b22cDA52";
 
   const nftManager = new ethers.Contract(V3_NFT_MANAGER, ERC721_ABI, deployer);
-  const nftBalance = await nftManager.balanceOf(deployer.address);
-  console.log(`V3 NFT balance: ${nftBalance.toString()}`);
+  const nftBalance = Number(await nftManager.balanceOf(deployer.address));
+  console.log(`V3 NFTs owned: ${nftBalance}`);
 
-  if (nftBalance > 0n) {
+  if (nftBalance > 0) {
+    // Support env var override, otherwise auto-discover
     const tokenIdsStr = process.env.V3_TOKEN_IDS || "";
+    let tokenIds: bigint[];
+
     if (tokenIdsStr) {
-      const tokenIds = tokenIdsStr.split(",").map((id) => BigInt(id.trim()));
-      for (const tokenId of tokenIds) {
-        console.log(`  Burning V3 position tokenId: ${tokenId}...`);
+      tokenIds = tokenIdsStr.split(",").map((id) => BigInt(id.trim()));
+    } else {
+      console.log("  Discovering owned token IDs...");
+      const ids: bigint[] = [];
+      for (let i = 0; i < nftBalance; i++) {
+        const tid = await nftManager.tokenOfOwnerByIndex(deployer.address, i);
+        ids.push(tid);
+      }
+      tokenIds = ids;
+      console.log(`  Found: ${tokenIds.join(", ")}`);
+    }
+
+    for (const tokenId of tokenIds) {
+      console.log(`  Burning V3 position tokenId: ${tokenId}...`);
+      try {
         const tx = await nftManager.safeTransferFrom(
           deployer.address,
           DEAD_ADDRESS,
@@ -97,9 +112,10 @@ async function main(): Promise<void> {
         );
         await tx.wait();
         console.log(`  Burned.`);
+      } catch (err: any) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`  Failed: ${msg}`);
       }
-    } else {
-      console.log("  Set V3_TOKEN_IDS env var with comma-separated token IDs to burn.");
     }
   }
 

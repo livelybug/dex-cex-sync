@@ -493,6 +493,7 @@ async function main(): Promise<void> {
     }
 
     const key = pair.label.replace("/", "").toLowerCase();
+    v4PoolAddrs[key] = poolId; // store poolId regardless of init outcome
     const priceKey = key as keyof typeof pairPrices;
     const currentPrice = pairPrices[priceKey] || 0;
 
