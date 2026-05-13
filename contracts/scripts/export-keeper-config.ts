@@ -26,7 +26,7 @@ interface KeeperConfig {
   tokens: { btc_beta: string; eth_beta: string; usdt_beta: string };
   uniswap_v2: { factory: string; router: string; pools: Record<string, string> };
   uniswap_v3: { factory: string; quoter_v2: string; swap_router: string; pools: Record<string, string> };
-  uniswap_v4: { pool_manager: string; quoter: string; pools: Record<string, KeeperV4Pool> };
+  uniswap_v4: { pool_manager: string; quoter: string; swap_router: string; pools: Record<string, KeeperV4Pool> };
 }
 
 // Hardcoded Uniswap Sepolia addresses
@@ -38,6 +38,7 @@ const UNISWAP = {
   v3SwapRouter: "0x3bFA4769FB09eEfC5a80d6E87c3B9C650f7Ae48E",
   v4PoolManager: "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543",
   v4Quoter: "0x52f0A55671Be5e9F27b0eeB4de1D78898fdf5e0B",
+  v4SwapRouter: "",
 };
 
 // V4 poolKey ingredients for computing full pool config
@@ -131,6 +132,7 @@ function main(): void {
     uniswap_v4: {
       pool_manager: UNISWAP.v4PoolManager,
       quoter: UNISWAP.v4Quoter,
+      swap_router: UNISWAP.v4SwapRouter,
       pools: v4Pools,
     },
   };
