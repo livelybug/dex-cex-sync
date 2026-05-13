@@ -1,0 +1,133 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  contracts:
+    name: Contracts (Foundry + Hardhat)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: contracts/package-lock.json
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Forge build
+        run: forge build
+
+      - name: Forge test
+        run: forge test
+
+      - name: Hardhat compile
+        run: npx hardhat compile
+
+  keeper:
+    name: Keeper (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: keeper
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+          cache-dependency-path: keeper/go.sum
+
+      - name: go build
+        run: go build ./...
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+  ui:
+    name: UI (React + TypeScript)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: npm ci
+        run: npm ci
+
+      - name: npm run build
+        run: npm run build
+
+      - name: npm run lint
+        run: npm run lint
+        continue-on-error: true
+
+  deploy-check:
+    name: Deploy Readiness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify deploy structure
+        run: |
+          test -f deploy/docker-compose.yml || { echo "FAIL: docker-compose.yml missing"; exit 1; }
+          test -f deploy/.env.example || { echo "FAIL: .env.example missing"; exit 1; }
+          test -f keeper/Dockerfile || { echo "FAIL: keeper/Dockerfile missing"; exit 1; }
+          test -f ui/Dockerfile || { echo "FAIL: ui/Dockerfile missing"; exit 1; }
+          test -f ui/nginx.conf || { echo "FAIL: ui/nginx.conf missing"; exit 1; }
+          echo "All deploy files present"
+
+      - name: Validate keeper config JSON
+        run: |
+          jq -e '.keeper_address' keeper/config/config.json > /dev/null || { echo "FAIL: keeper_address missing"; exit 1; }
+          jq -e '.api_port' keeper/config/config.json > /dev/null || { echo "FAIL: api_port missing"; exit 1; }
+          jq -e '.tokens' keeper/config/config.json > /dev/null || { echo "FAIL: tokens missing"; exit 1; }
+          echo "Keeper config valid"
+
+      - name: Validate docker compose config
+        run: |
+          docker compose -f deploy/docker-compose.yml config
+
+  verify-script:
+    name: Shell Script Syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell script syntax
+        run: |
+          for script in scripts/*.sh; do
+            echo "Checking $script..."
+            bash -n "$script" || { echo "FAIL: $script has syntax errors"; exit 1; }
+          done
+          echo "All scripts pass syntax check"

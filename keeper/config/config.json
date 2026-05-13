@@ -1,12 +1,15 @@
 {
+  "sepolia_rpc_url": "https://sepolia.infura.io/v3/827156e77aab4c168ad4d70412790dc5",
+  "sepolia_ws_url": "wss://sepolia.infura.io/ws/v3/827156e77aab4c168ad4d70412790dc5",
+  "private_key": "0xa248cc5a47872947fe3b94b3f3326ca1769ddeae17aa3ce86fb85f8471c107cf",
   "keeper_address": "0x347a8539dfeC1f900B5030b13e4ed89b922dc3D7",
   "sqlite_path": "data/keeper.db",
   "api_port": 8080,
   "binance_api_url": "https://api.binance.com",
   "tokens": {
-    "btc_beta": "0x0000000000000000000000000000000000000000",
-    "eth_beta": "0x0000000000000000000000000000000000000000",
-    "usdt_beta": "0x0000000000000000000000000000000000000000"
+    "btc_beta": "0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B",
+    "eth_beta": "0x6406e1F75E487bDb1bCE15AB5274DAA4c1f9Eb14",
+    "usdt_beta": "0x921368666E8BeaD92fE8548C1F95004e3f1AF07e"
   },
   "uniswap_v2": {
     "factory": "0x0000000000000000000000000000000000000000",
@@ -27,7 +30,13 @@
     "pool_manager": "0x0000000000000000000000000000000000000000",
     "quoter": "0x0000000000000000000000000000000000000000",
     "pools": {
-      "btc_usdt": "0x0000000000000000000000000000000000000000"
+      "btc_usdt": {
+        "currency0": "0x0000000000000000000000000000000000000001",
+        "currency1": "0x0000000000000000000000000000000000000002",
+        "fee": 3000,
+        "tick_spacing": 60,
+        "hooks": "0x0000000000000000000000000000000000000000"
+      }
     }
   }
 }

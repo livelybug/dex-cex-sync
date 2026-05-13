@@ -91,7 +91,6 @@ func New(
 func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEntry {
 	var pools []PoolEntry
 	btcAddr := common.HexToAddress(cfg.Tokens.BTCBeta)
-	ethAddr := common.HexToAddress(cfg.Tokens.ETHBeta)
 	usdtAddr := common.HexToAddress(cfg.Tokens.USDTBeta)
 
 	for _, client := range clients {
@@ -122,22 +121,21 @@ func buildPoolEntries(cfg *config.Config, clients []chain.ChainClient) []PoolEnt
 				})
 			}
 		case chain.VersionV4:
-			for pair, addr := range cfg.UniswapV4.Pools {
-				baseT, quoteT := btcAddr, usdtAddr
+			for pair, pc := range cfg.UniswapV4.Pools {
+				poolID := deriveV4PoolIDFromConfig(pc)
+				currency0 := common.HexToAddress(pc.Currency0)
+				currency1 := common.HexToAddress(pc.Currency1)
 				derived := false
 				switch pair {
-				case "ETHUSDT":
-					baseT, quoteT = ethAddr, usdtAddr
 				case "ETHBTC":
-					baseT, quoteT = ethAddr, btcAddr
-					derived = true
+						derived = true
 				}
 				pools = append(pools, PoolEntry{
-					Address:     addr,
+					Address:      poolID.Hex(),
 					Version:     chain.VersionV4,
 					Pair:        pair,
-					BaseToken:   baseT,
-					QuoteToken:  quoteT,
+					BaseToken:    currency0,
+					QuoteToken:   currency1,
 					IsDerived:   derived,
 					DerivedFrom: "ETHUSDT,BTCUSDT",
 					Client:      client,
@@ -366,7 +364,7 @@ func (k *Keeper) checkStartup(ctx context.Context) error {
 		return fmt.Errorf("check ETH balance: %w", err)
 	}
 
-	minETH := big.NewInt(1e18)
+	minETH := big.NewInt(1e16) // 0.01 ETH, relaxed for testnet
 	if balance.Cmp(minETH) < 0 {
 		return fmt.Errorf("insufficient ETH for gas: have %s wei, need 1 ETH", balance.String())
 	}
@@ -419,7 +417,7 @@ func (k *Keeper) resetFailures() {
 func (k *Keeper) shouldCrash() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.consecutiveFailures >= 10
+	return k.consecutiveFailures >= 100 // relaxed for testnet
 }
 
 func poolPriceToFloat(pp *chain.PoolPrice, pool PoolEntry) float64 {
@@ -429,4 +427,16 @@ func poolPriceToFloat(pp *chain.PoolPrice, pool PoolEntry) float64 {
 	}
 	f, _ := pp.Price1Per0.Float64()
 	return f
+}
+
+// deriveV4PoolIDFromConfig computes the V4 pool ID from its pool key config.
+func deriveV4PoolIDFromConfig(pc config.V4PoolConfig) common.Address {
+	data := make([]byte, 0, 32*5)
+	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Currency0).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Currency1).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(big.NewInt(int64(pc.Fee)).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(big.NewInt(int64(pc.TickSpacing)).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(common.HexToAddress(pc.Hooks).Bytes(), 32)...)
+	hash := crypto.Keccak256Hash(data)
+	return common.BytesToAddress(hash[12:])
 }

@@ -1,6 +1,6 @@
 # 实施计划：Simple Price Keeper on Sepolia
 
-生成时间：2025-05-12 | 更新：Wave 2 grill 决策后
+生成时间：2026-05-12 | 更新：2026-05-13 Wave 2 完成确认
 
 ## 需求复述
 
@@ -39,7 +39,7 @@ M7 (钱包连接) ←── 可独立开发（mock 合约地址）
 |---|---|---|
 | Wave 0 | ✅ 完成 | main 分支 |
 | Wave 1 | ✅ 完成 | contracts + UI 直接 merge；keeper 手动提取（目录结构修正） |
-| Wave 2 | 🔲 进行中 | 三线并行，见下方详细规划 |
+| Wave 2 | ✅ 完成 | 三线并行，keeper-engine + keeper-api 合并为一个 commit，ui-pages 独立合并 |
 | Wave 3 | 🔲 待开始 | |
 | Wave 4 | 🔲 待开始 | |
 
@@ -82,6 +82,51 @@ Wave 1 三个线程均已完成并合入 main：
 - `config/contracts.ts` — 合约地址配置（mock）
 - `components/layout/Header.tsx` + `Layout.tsx` — 布局
 - `components/ui/Button.tsx` — 通用按钮
+
+---
+
+## Wave 2 完成记录
+
+Wave 2 两个分支已完成并合入 main：
+
+- `wave2/keeper-engine` → merge 到 main（commit `df61abe`）。实际包含 **M3+M4+M5+M6** 全部 keeper 代码（engine + API 合并在一个分支，非独立合并）。
+- `wave2/ui-pages` → merge 到 main（commit `7804941`）。
+
+实际合并路径与计划略有不同：计划中 `wave2/keeper-api` 独立合并，实际 keeper-api 内容被纳入 `wave2/keeper-engine` 分支的 commit `6856e83` 中一并合入。`origin/wave2/keeper-api` 远程分支未合并，其内容已通过 `wave2/keeper-engine` 到达 main。
+
+### Wave 2 已交付文件
+
+**keeper/ (engine + api)**
+- `internal/binance/binance.go` + `binance_test.go` — Binance REST 价格获取（M3）
+- `internal/monitor/deviation.go` + `deviation_test.go` — 偏差计算 + ±1% 阈值判定（M3）
+- `internal/monitor/derived.go` + `derived_test.go` — 派生价格计算，运行时检测 token0/token1 排序（M3）
+- `internal/monitor/snapshot.go` + `snapshot_test.go` — 每区块 5 池子 price_snapshots 写入（M3）
+- `internal/executor/direction.go` + `direction_test.go` — 修正方向判定（M4）
+- `internal/executor/search.go` + `search_test.go` — argmin 二分搜索最优 amount，含全亏场景（M4）
+- `internal/executor/limit.go` + `limit_test.go` — sqrtPriceLimitX96 硬止损计算（M4）
+- `internal/executor/submit.go` + `submit_test.go` — nonce chan 串行交易提交 + 固定 gas（M4）
+- `internal/keeper/keeper.go` — 主循环整合：WS newHeads → 并行检查 5 池子 → 快照 → 修正（M3+M4）
+- `internal/chain/integration_test.go` — M5 集成测试（真实 RPC GetPoolPrice + QuoteSwap）
+- `internal/api/api.go` + `api_test.go` — 4 个 HTTP API 端点（M6）
+- `internal/db/queries.go` + `queries_test.go` — DB 查询层（M6）
+- `cmd/keeper/main.go` — 入口更新，集成 API + engine
+
+**ui/ (pages)**
+- `components/PriceChart.tsx` — Recharts LineChart + 15s 轮询增量（M8）
+- `components/PairSelector.tsx` — 5 池子选择器（M8）
+- `components/Balances.tsx` — 持仓页面（M10）
+- `components/TransactionHistory.tsx` — 交易历史页面（M10）
+- `api/keeper.ts` — Keeper API 调用封装
+
+### Wave 2 验收确认
+
+| 子模块 | 验收项 | 状态 |
+|--------|--------|------|
+| M3 监控 | deviation_test.go, derived_test.go, snapshot_test.go | ✅ |
+| M4 执行 | direction_test.go, search_test.go, limit_test.go, submit_test.go | ✅ |
+| M5 集成 | integration_test.go（真实 RPC 只读） | ✅ |
+| M6 API | api_test.go（4 端点 JSON 格式） | ✅ |
+| M8+M10 UI | PriceChart + PairSelector + Balances + TransactionHistory | ✅ |
 
 ---
 
@@ -199,7 +244,7 @@ Wave 1 三个线程均已完成并合入 main：
 
 | 步骤 | 内容 | 模块 | 预估 |
 |---|---|---|---|
-| 3B.1 | M3+M4+M5 集成测试：Hardhat 本地分叉，干扰脚本在 V2 上做 swap → 验证 Keeper 在 V3/V4 上修正 | 测试 | 0.5h |
+| 3B.1 | M3+M4+M5 集成测试：Hardhat 本地分叉，干扰脚本在 V3/V4 上做 swap → 验证 Keeper 在 V3/V4 上修正；V2 上做 swap 后只需在 K 线图上显示价格变化，不需要 Keeper 修正 | 测试 | 0.5h |
 | 3B.2 | M6 集成测试：Keeper 运行中 curl 验证 API 端点 + 事件索引数据正确性 | 测试 | 0.3h |
 | 3B.3 | 修复集成测试中发现的问题 | 修复 | 0.3h |
 
@@ -271,15 +316,15 @@ dex-cex-sync/
 | 分支 | 用途 | Wave | 状态 |
 |---|---|---|---|
 | `main` | 项目骨架、最终合并 | Wave 0, 4 | 活跃 |
-| `wave2/keeper-engine` | M3 价格监控 + M4 修正算法 + M5 集成测试 | Wave 2 | 活跃 |
-| `wave2/keeper-api` | M6 HTTP API | Wave 2 | 活跃 |
-| `wave2/ui-pages` | M8 价格图 + M10 用户数据 | Wave 2 | 活跃 |
+| `wave2/keeper-engine` | M3+M4+M5+M6 全部 keeper（engine + API 合并） | Wave 2 | 已合并 |
+| `wave2/keeper-api` | M6 HTTP API（远程分支未合并，内容已通过 engine 分支合入） | Wave 2 | 未合并（内容已合入） |
+| `wave2/ui-pages` | M8 价格图 + M10 用户数据 | Wave 2 | 已合并 |
 | `wave3/ui-swap` | M9 普通 swap 交易 | Wave 3 | 待创建 |
 | `wave3/keeper-integration` | 端到端集成测试 | Wave 3 | 待创建 |
 
 ### 分支合并策略
 
-- Wave 2 完成后：先 `wave2/keeper-engine` → main，再 `wave2/keeper-api` rebase 到最新 main 后合并，最后 `wave2/ui-pages` → main
+- Wave 2 完成：`wave2/keeper-engine`（含 engine + API）→ main，`wave2/ui-pages` → main。实际 `wave2/keeper-api` 未独立合并，内容被纳入 `wave2/keeper-engine` 一并合入。
 - Wave 3 完成后：`wave3/ui-swap` + `wave3/keeper-integration` → main
 - Wave 4：在 main 分支上完成
 - 每个 Wave 完成后分支关闭（不跨 Wave 复用）
@@ -339,7 +384,7 @@ dex-cex-sync/
 |---|---|---|---|
 | Wave 0 | 项目初始化 | 0.5h | P0 ✅ |
 | Wave 1 | 链上基础设施（三线并行） | 3h | P0 ✅ |
-| Wave 2 | 核心逻辑（三线并行，TDD） | 4.5h | P0 |
+| Wave 2 | 核心逻辑（三线并行，TDD） | 4.5h | P0 ✅ |
 | Wave 3 | P1 功能 + 集成测试（双线并行） | 1.5h | P1 |
 | Wave 4 | 部署收尾 | 1h | P2 |
 | **总计** | | **~10.5h** | |
@@ -355,9 +400,9 @@ Wave 1 (3h):   ┌─ contracts/feat/deploy-setup (M1+M2: 代币+池子+LP销毁
                ├─ keeper/feat/core 线程B (M5: 链上交互V2/V3/V4 + M6: SQLite+事件索引) ✅
                └─ ui/feat/base 线程C (M7: MetaMask连接) ✅
      │
-Wave 2 (4.5h): ┌─ wave2/keeper-engine (M3+M4: 监控+argmin修正+快照+M5集成测试) [TDD]
-               ├─ wave2/keeper-api (M6: API端点+db查询)
-               └─ wave2/ui-pages (M8+M10: 价格图+用户数据)
+Wave 2 (4.5h): ┌─ wave2/keeper-engine (M3+M4: 监控+argmin修正+快照+M5集成测试+M6 API) ✅
+               ├─ wave2/keeper-api (M6: API端点+db查询，内容合入 engine 分支) ✅
+               └─ wave2/ui-pages (M8+M10: 价格图+用户数据) ✅
      │
 Wave 3 (1.5h): ┌─ wave3/ui-swap (M9: V2普通swap)
                └─ wave3/keeper-integration (端到端集成测试)

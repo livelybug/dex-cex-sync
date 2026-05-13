@@ -43,11 +43,20 @@ type V3Config struct {
 	Pools      map[string]string `json:"pools"`
 }
 
+// V4PoolConfig holds the PoolKey fields for a Uniswap V4 pool.
+type V4PoolConfig struct {
+	Currency0   string `json:"currency0"`
+	Currency1   string `json:"currency1"`
+	Fee         uint32 `json:"fee"`
+	TickSpacing int32  `json:"tick_spacing"`
+	Hooks       string `json:"hooks"`
+}
+
 // V4Config holds Uniswap V4 contract addresses.
 type V4Config struct {
-	PoolManager string            `json:"pool_manager"`
-	Quoter      string            `json:"quoter"`
-	Pools       map[string]string `json:"pools"`
+	PoolManager string                   `json:"pool_manager"`
+	Quoter      string                   `json:"quoter"`
+	Pools       map[string]V4PoolConfig  `json:"pools"`
 }
 
 // DefaultConfig returns a Config with sensible defaults.

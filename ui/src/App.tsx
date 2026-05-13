@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { Layout } from './components/layout/Layout'
 import { PairSelector } from './components/PairSelector'
 import { PriceChart } from './components/PriceChart'
 import { Balances } from './components/Balances'
 import { TransactionHistory } from './components/TransactionHistory'
+import { Swap } from './components/Swap'
+import { KeeperStatus } from './components/KeeperStatus'
 import './App.css'
 
 // ---------------------------------------------------------------------------
@@ -11,20 +13,71 @@ import './App.css'
 // ---------------------------------------------------------------------------
 
 type TabId = 'balances' | 'history'
+type PageId = 'dashboard' | 'swap' | 'keeper'
+
+// ---------------------------------------------------------------------------
+// Hash routing helpers
+// ---------------------------------------------------------------------------
+
+function getPageFromHash(): PageId {
+  const hash = window.location.hash.slice(1)
+  if (hash === 'swap') return 'swap'
+  if (hash === 'keeper') return 'keeper'
+  return 'dashboard'
+}
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
 export default function App() {
+  const [page, setPage] = useState<PageId>(getPageFromHash)
   const [selectedPool, setSelectedPool] = useState({
     pair: 'BTC-USDT',
     pool: 'v3',
   })
   const [activeTab, setActiveTab] = useState<TabId>('balances')
 
+  useEffect(() => {
+    const onHashChange = () => setPage(getPageFromHash())
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  const navigateTo = useCallback((p: PageId) => {
+    window.location.hash = p === 'dashboard' ? '' : p
+  }, [])
+
+  // -------------------------------------------------------------------
+  // Swap page
+  // -------------------------------------------------------------------
+
+  if (page === 'swap') {
+    return (
+      <Layout onNavigate={navigateTo} currentPage={page}>
+        <Swap />
+      </Layout>
+    )
+  }
+
+  // -------------------------------------------------------------------
+  // Keeper status page
+  // -------------------------------------------------------------------
+
+  if (page === 'keeper') {
+    return (
+      <Layout onNavigate={navigateTo} currentPage={page}>
+        <KeeperStatus />
+      </Layout>
+    )
+  }
+
+  // -------------------------------------------------------------------
+  // Dashboard page
+  // -------------------------------------------------------------------
+
   return (
-    <Layout>
+    <Layout onNavigate={navigateTo} currentPage={page}>
       <div className="section-header">
         <div>
           <h1 className="section-title">Price Monitor</h1>
