@@ -54,7 +54,6 @@ docker-compose.override.yml
 keeper/data/
 
 # Generated config files (contain no secrets after fix, but are machine-specific)
-deploy/config.json
 keeper/config/config.json
 
 # Logs
