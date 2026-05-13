@@ -15,7 +15,11 @@
       "ethUsdt": "0x2D616A6409E9cb3345b0C97711A57c69c77b2247",
       "ethBtc": "0x3562a2cBdD65999fC3e112Dd67eEFb0e78ac213e"
     },
-    "v4": {}
+    "v4": {
+      "btcUsdt": "0xee5774ed937a22a336ba15ba064a69bdc3952dcdc6def23de150fd8b0be6995d",
+      "ethUsdt": "0xd13ec0a9edaf86aa6fe1039ca9fdb10f76a7e71de1a9272fe2b59687696ef2a0",
+      "ethBtc": "0x8db030bfb214678a2dbf1cbe4d932d5ce70077eba2a0adc7e05840aa183102f1"
+    }
   },
   "network": "sepolia"
 }
