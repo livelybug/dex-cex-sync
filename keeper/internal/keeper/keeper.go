@@ -255,9 +255,14 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 			chainPrice := poolPriceToFloat(pp, pool)
 			deviation = monitor.CalculateDeviation(chainPrice, derivedPrice)
 		} else {
-			binancePrice, ok := binancePrices[pool.Pair]
+			binanceSymbol, ok := binancePairMap[pool.Pair]
 			if !ok {
-				log.Printf("WARN: no Binance price for pair %s", pool.Pair)
+				log.Printf("WARN: no Binance symbol mapping for pair %s", pool.Pair)
+				continue
+			}
+			binancePrice, ok := binancePrices[binanceSymbol]
+			if !ok {
+				log.Printf("WARN: no Binance price for symbol %s", binanceSymbol)
 				continue
 			}
 			chainPrice := poolPriceToFloat(pp, pool)
@@ -344,9 +349,17 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 	return nil
 }
 
+// binancePairMap maps config pair names to Binance API symbols.
+var binancePairMap = map[string]string{
+	"btc_usdt": "BTCUSDT",
+	"eth_usdt": "ETHUSDT",
+	"eth_btc": "ETHBTC",
+}
+
 func (k *Keeper) fetchBinancePrices(ctx context.Context) (map[string]float64, error) {
 	prices := make(map[string]float64)
 
+	// Always fetch BTCUSDT and ETHUSDT (needed for direct and derived pairs).
 	for _, symbol := range []string{"BTCUSDT", "ETHUSDT"} {
 		price, err := k.binance.FetchPrice(ctx, symbol)
 		if err != nil {

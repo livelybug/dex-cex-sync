@@ -65,34 +65,40 @@ func (c *V4Client) PoolVersion() PoolVersion {
 	return VersionV4
 }
 
-// GetPoolPrice reads slot0 from the V4 PoolManager.
+// GetPoolPrice reads slot0 from the V4 PoolManager via extsload.
+// Uniswap V4 does not expose getSlot0 as a view function. Instead, state is read
+// through extsload by computing the storage slot: keccak256(poolId || POOLS_SLOT).
+// The slot0 word packs: [232 bits unused | lpFee:24 | protocolFee:24 | tick:24 | sqrtPriceX96:160].
 func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address) (*PoolPrice, error) {
 	poolKey, ok := c.poolKeys[poolAddress]
 	if !ok {
 		return nil, fmt.Errorf("V4 GetPoolPrice: no pool key for %s", poolAddress.Hex())
 	}
 
-	pmABI, err := abi.JSON(strings.NewReader(v4PoolManagerABI))
+	slot0Data, err := c.readSlot0ViaExtsload(ctx, poolKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse V4 PoolManager ABI: %w", err)
+		return nil, fmt.Errorf("failed to read slot0 for pool %s: %w", poolAddress.Hex(), err)
 	}
 
-	var slot0 struct {
-		SqrtPriceX96 *big.Int
-		Tick         *big.Int
-		ProtocolFee  *big.Int
-		LpFee        *big.Int
-	}
-	poolID := poolKey.PoolID()
-	err = c.callContract(ctx, c.poolManager, pmABI, "getSlot0", &slot0, poolID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get slot0 for pool %s: %w", poolAddress.Hex(), err)
-	}
+// Unpack slot0: bits [0:160]=sqrtPriceX96, [160:184]=tick, [184:208]=protocolFee, [208:232]=lpFee
+	// All values are packed into a single 256-bit word.
+	data := new(big.Int).SetBytes(slot0Data)
 
-	sqrtPriceX96 := new(big.Float).SetInt(slot0.SqrtPriceX96)
+	mask160 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 160), big.NewInt(1))
+	mask24 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 24), big.NewInt(1))
+
+	sqrtPriceX96 := new(big.Int).And(data, mask160)
+	// tick is int24 (signed) in bits 160-183
+	tickU := new(big.Int).And(new(big.Int).Rsh(data, 160), mask24)
+	// Sign-extend int24: if bit 23 is set, fill upper bits with 1s
+	tick := signExtend24Bit(tickU)
+
+	_ = tick // available for future use
+
+	sqrtPriceX96Float := new(big.Float).SetInt(sqrtPriceX96)
 	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
 
-	ratio := new(big.Float).Quo(sqrtPriceX96, q96)
+	ratio := new(big.Float).Quo(sqrtPriceX96Float, q96)
 	price0Per1 := new(big.Float).Mul(ratio, ratio)
 
 	var price1Per0 *big.Float
@@ -110,6 +116,89 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		Price0Per1:  price0Per1,
 		Price1Per0:  price1Per0,
 	}, nil
+}
+
+// signExtend24Bit sign-extends a 24-bit unsigned value to a signed big.Int.
+func signExtend24Bit(val *big.Int) *big.Int {
+	// If bit 23 is set (value >= 2^23), the int24 is negative
+	bit23 := new(big.Int).Lsh(big.NewInt(1), 23)
+	if val.Cmp(bit23) >= 0 {
+		// Subtract 2^24 to get the negative value
+		return new(big.Int).Sub(val, new(big.Int).Lsh(big.NewInt(1), 24))
+	}
+	return new(big.Int).Set(val)
+}
+
+// readSlot0ViaExtsload reads the slot0 storage word from V4 PoolManager.
+// It computes: poolId = keccak256(abi.encode(poolKey))
+// then: stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT))
+// then calls extsload(stateSlot) on the PoolManager contract.
+func (c *V4Client) readSlot0ViaExtsload(ctx context.Context, poolKey V4PoolKey) ([]byte, error) {
+	// Step 1: Compute poolId = keccak256(abi.encode(poolKey))
+	poolId := computePoolID(poolKey)
+
+	// Step 2: Compute stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT))
+	// POOLS_SLOT = bytes32(uint256(6))
+	poolsSlot := common.BytesToHash(common.LeftPadBytes(big.NewInt(6).Bytes(), 32))
+	stateSlot := crypto.Keccak256Hash(append(poolId.Bytes(), poolsSlot.Bytes()...))
+
+	// Step 3: Call extsload(stateSlot) on PoolManager
+	extsloadABI := `[{"inputs":[{"internalType":"bytes32","name":"slot","type":"bytes32"}],"name":"extsload","outputs":[{"internalType":"bytes32","name":"","type":"bytes32"}],"stateMutability":"view","type":"function"}]`
+
+	parsed, err := abi.JSON(strings.NewReader(extsloadABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse extsload ABI: %w", err)
+	}
+
+	data, err := parsed.Pack("extsload", stateSlot)
+	if err != nil {
+		return nil, fmt.Errorf("failed to pack extsload: %w", err)
+	}
+
+	msg := ethereum.CallMsg{
+		To:   &c.poolManager,
+		Data: data,
+	}
+
+	result, err := c.rpc.CallContract(ctx, msg, nil)
+	if err != nil {
+		return nil, fmt.Errorf("eth_call extsload failed: %w", err)
+	}
+
+	if len(result) < 32 {
+		return nil, fmt.Errorf("extsload returned insufficient data: %d bytes", len(result))
+	}
+
+	return result[:32], nil
+}
+
+// computePoolID computes the V4 pool ID as keccak256(abi.encode(poolKey)).
+// PoolKey ABI-encodes into 5 32-byte words: currency0, currency1, fee, tickSpacing, hooks.
+func computePoolID(poolKey V4PoolKey) common.Hash {
+	uint24ABI, _ := abi.NewType("uint24", "", nil)
+	int24ABI, _ := abi.NewType("int24", "", nil)
+	addressABI, _ := abi.NewType("address", "", nil)
+
+	args := abi.Arguments{
+		{Type: addressABI},
+		{Type: addressABI},
+		{Type: uint24ABI},
+		{Type: int24ABI},
+		{Type: addressABI},
+	}
+
+	encoded, err := args.Pack(
+		poolKey.Currency0,
+		poolKey.Currency1,
+		poolKey.Fee,
+		poolKey.TickSpacing,
+		poolKey.Hooks,
+	)
+	if err != nil {
+		panic(fmt.Sprintf("failed to ABI-encode pool key: %v", err))
+	}
+
+	return crypto.Keccak256Hash(encoded)
 }
 
 // QuoteSwap simulates a swap using the V4 Quoter contract.
@@ -226,13 +315,8 @@ func (c *V4Client) callContract(ctx context.Context, contractAddr common.Address
 	return nil
 }
 
-const v4PoolManagerABI = `[
-	{"inputs":[{"internalType":"bytes32","name":"poolId","type":"bytes32"}],"name":"getSlot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint24","name":"protocolFee","type":"uint24"},{"internalType":"uint24","name":"lpFee","type":"uint24"}],"stateMutability":"view","type":"function"}
-]`
-
 const v4PoolManagerFullABI = `[
-	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"},{"components":[{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"int256","name":"amountSpecified","type":"int256"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IPoolManager.SwapParams","name":"params","type":"tuple"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"name":"swap","outputs":[{"internalType":"int256","name":"delta","type":"int256"}],"stateMutability":"payable","type":"function"},
-	{"inputs":[{"internalType":"bytes32","name":"poolId","type":"bytes32"}],"name":"getSlot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint24","name":"protocolFee","type":"uint24"},{"internalType":"uint24","name":"lpFee","type":"uint24"}],"stateMutability":"view","type":"function"}
+	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"},{"components":[{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"int256","name":"amountSpecified","type":"int256"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IPoolManager.SwapParams","name":"params","type":"tuple"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"name":"swap","outputs":[{"internalType":"int256","name":"delta","type":"int256"}],"stateMutability":"payable","type":"function"}
 ]`
 
 const v4QuoterABI = `[
