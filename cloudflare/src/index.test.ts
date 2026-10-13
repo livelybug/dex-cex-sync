@@ -7,6 +7,7 @@ const env: Env = {
   PRIVATE_KEY: "0xtest-key",
   SEPOLIA_RPC_URL: "https://sepolia.rpc.example",
   SEPOLIA_WS_URL: "wss://sepolia.ws.example",
+  ADMIN_TOKEN: "test-admin-token",
 };
 
 function makeDOState(): DurableObject["ctx"] & { container: { running: boolean } } {
@@ -64,6 +65,51 @@ describe("KeeperContainer", () => {
     await container.onActivityExpired();
 
     expect(stop).not.toHaveBeenCalled();
+  });
+});
+
+describe("admin stop endpoint", () => {
+  it("stops the container on POST with the admin token", async () => {
+    const container = new KeeperContainer(makeDOState(), env);
+    const stop = vi.spyOn(container, "stop").mockResolvedValue(undefined);
+
+    const response = await container.fetch(
+      new Request("https://dex-keeper.example/admin/stop", {
+        method: "POST",
+        headers: { Authorization: "Bearer test-admin-token" },
+      }),
+    );
+
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("stopped\n");
+  });
+
+  it("rejects the stop without or with a wrong token", async () => {
+    for (const token of [null, "wrong-token"]) {
+      const container = new KeeperContainer(makeDOState(), env);
+      const stop = vi.spyOn(container, "stop").mockResolvedValue(undefined);
+
+      const response = await container.fetch(
+        new Request("https://dex-keeper.example/admin/stop", {
+          method: "POST",
+          headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+        }),
+      );
+
+      expect(response.status).toBe(401);
+      expect(stop).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects non-POST requests to the stop endpoint", async () => {
+    const container = new KeeperContainer(makeDOState(), env);
+
+    const response = await container.fetch(
+      new Request("https://dex-keeper.example/admin/stop", { method: "GET" }),
+    );
+
+    expect(response.status).toBe(405);
   });
 });
 
