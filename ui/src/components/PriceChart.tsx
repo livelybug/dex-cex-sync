@@ -43,6 +43,24 @@ function ChartTooltip({ active, label, payload }: CustomTooltipProps) {
 }
 
 // ---------------------------------------------------------------------------
+// Y domain: pad by 5% and round to 1 significant digit so ticks stay readable.
+// 'auto' would floor a wide range (e.g. V2's 8k chain vs 83k Binance prices)
+// down to 0, making the lower line visually read as zero.
+// ---------------------------------------------------------------------------
+
+const floorSig = (v: number): number => {
+  if (v <= 0) return v
+  const m = 10 ** Math.floor(Math.log10(v))
+  return Math.floor(v / m) * m
+}
+
+const ceilSig = (v: number): number => {
+  if (v <= 0) return v
+  const m = 10 ** Math.floor(Math.log10(v))
+  return Math.ceil(v / m) * m
+}
+
+// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
@@ -75,7 +93,7 @@ export function PriceChart({ data, loading, error }: PriceChartProps) {
             tickLine={false}
             axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
             width={70}
-            domain={['auto', 'auto']}
+            domain={[(min: number) => floorSig(min * 0.95), (max: number) => ceilSig(max * 1.05)]}
             dx={-10}
           />
           <Tooltip content={<ChartTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.1)', strokeWidth: 1 }} />
