@@ -6,6 +6,7 @@ export interface Env {
   PRIVATE_KEY: string;
   SEPOLIA_RPC_URL: string;
   SEPOLIA_WS_URL: string;
+  ADMIN_TOKEN: string;
 }
 
 export class KeeperContainer extends Container<Env> {
@@ -31,6 +32,26 @@ export class KeeperContainer extends Container<Env> {
   override onError(error: unknown): unknown {
     console.error("keeper container error:", error);
     throw error;
+  }
+
+  // Ops endpoint for deploy/cloudflare-keeper.sh: stop the running instance
+  // without deleting the container application, so a later request restarts
+  // it without an image rebuild. Authenticated by the ADMIN_TOKEN secret.
+  override async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname === "/admin/stop") {
+      if (request.method !== "POST") {
+        return new Response("method not allowed\n", { status: 405 });
+      }
+      if (!this.env.ADMIN_TOKEN) {
+        return new Response("admin disabled: ADMIN_TOKEN secret not set\n", { status: 501 });
+      }
+      if (request.headers.get("Authorization") !== `Bearer ${this.env.ADMIN_TOKEN}`) {
+        return new Response("unauthorized\n", { status: 401 });
+      }
+      await this.stop();
+      return new Response("stopped\n");
+    }
+    return super.fetch(request);
   }
 }
 
