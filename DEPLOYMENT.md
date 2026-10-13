@@ -223,7 +223,7 @@ The live Durable Object pins the Worker version — and its secrets — that it 
 
 ## 12. Deploy UI to Cloudflare (Workers static assets)
 
-The UI is hosted as a Worker with static assets at `https://dex-cex-sync.livelybug.workers.dev` — the same `*.livelybug.workers.dev` subdomain as the keeper. It was created through the dashboard's Git-connected flow (Workers & Pages → Create → import `livelybug/dex-cex-sync`, building `ui/` with `npm run build`), not as a classic Pages project: the flow lands on Workers static assets, Cloudflare's current static-hosting path, so there is no pages.dev URL (deliberate, 2026-10-13). Every push to `main` triggers a rebuild. Build settings and variables live in the dashboard (Worker → dex-cex-sync → Settings → Build):
+The UI is hosted as a Worker with static assets at `https://dex-cex-sync.livelybug.workers.dev` — the same `*.livelybug.workers.dev` zone as the keeper. It was created through the dashboard's Git-connected flow (Workers & Pages → Create → import `livelybug/dex-cex-sync`, building `ui/` with `npm run build`), not as a classic Pages project: the flow lands on Workers static assets, Cloudflare's current static-hosting path, so there is no pages.dev URL (deliberate, 2026-10-13). Every push to `main` triggers a rebuild. Build settings and variables live in the dashboard (Worker → dex-cex-sync → Settings → Build):
 
 | Variable | Value | Why |
 |----------|-------|-----|
