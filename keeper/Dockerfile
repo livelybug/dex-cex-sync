@@ -25,8 +25,9 @@ ENV SQLITE_PATH=/data/keeper.db
 RUN mkdir -p /app/config /data
 
 COPY --from=builder /app/keeper /app/keeper
-# config.json is provided via volume mount at runtime
-# (see deploy/docker-compose.yml)
+# Cloudflare Containers have no mounts: bake the config into the image.
+# The local docker-compose flow overrides these files via volume mounts.
+COPY deploy/config.json deploy/contracts.json /app/config/
 
 EXPOSE 8080
 
