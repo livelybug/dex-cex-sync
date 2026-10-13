@@ -175,6 +175,8 @@ The only deployment that involves nginx is `docker compose up` in [deploy/](depl
 
 Always-awake hosted keeper at `https://dex-keeper.livelybug.workers.dev`. Requires the Workers Paid plan (Containers have no free tier), `npx wrangler login`, and a running Docker daemon (wrangler builds the keeper image locally).
 
+To stop / start / check the deployed container, use `deploy/cloudflare-keeper.sh {status|stop|start|restart}`.
+
 ```bash
 cd cloudflare
 npm install
