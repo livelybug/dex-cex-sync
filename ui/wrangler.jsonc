@@ -1,0 +1,11 @@
+// Manual redeploy for the dex-cex-sync UI Worker (static assets only).
+// Build first with the keeper URL baked in, then deploy:
+//   VITE_KEEPER_API_URL=https://dex-keeper.livelybug.workers.dev npm run build
+//   npx wrangler deploy
+{
+  "name": "dex-cex-sync",
+  "compatibility_date": "2026-10-13",
+  "assets": {
+    "directory": "./dist",
+  },
+}
