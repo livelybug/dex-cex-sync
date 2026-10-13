@@ -171,6 +171,34 @@ The only deployment that involves nginx is `docker compose up` in [deploy/](depl
 
 ---
 
+## 11. Deploy Keeper to Cloudflare Containers
+
+Always-awake hosted keeper at `https://dex-keeper.livelybug.workers.dev`. Requires the Workers Paid plan (Containers have no free tier), `npx wrangler login`, and a running Docker daemon (wrangler builds the keeper image locally).
+
+```bash
+cd cloudflare
+npm install
+npx wrangler deploy   # one command: builds ../keeper/Dockerfile, pushes the image, deploys the Worker
+```
+
+First deploy only — set the three Worker secrets (values from `deploy/.env`), then hit the URL once so the container starts with them:
+
+```bash
+printf '%s' "$PRIVATE_KEY"      | npx wrangler secret put PRIVATE_KEY
+printf '%s' "$SEPOLIA_RPC_URL"  | npx wrangler secret put SEPOLIA_RPC_URL
+printf '%s' "$SEPOLIA_WS_URL"   | npx wrangler secret put SEPOLIA_WS_URL
+curl https://dex-keeper.livelybug.workers.dev/api/keeper-status
+```
+
+How it works:
+
+- `cloudflare/src/index.ts` proxies every request to the single container instance (`max_instances: 1`; the keeper holds a private key and must never run twice) and overrides `onActivityExpired()` so the container never sleeps — the keeper's outbound WebSocket does not count as inbound activity.
+- The Worker secrets are passed into the container as env vars and override the baked `deploy/config.json` (same precedence as docker-compose).
+- `deploy/config.json` + `deploy/contracts.json` are baked into the image (`keeper/Dockerfile`); the local docker-compose flow still volume-mounts its own copies over them.
+- SQLite lives on the container's ephemeral disk (`/data/keeper.db`); Cloudflare Containers have no volumes. Data persists while the instance runs and resets on image redeploy or host migration (accepted tradeoff, 2026-10-13).
+
+---
+
 ## Script Reference
 
 ```
@@ -197,6 +225,7 @@ contracts/scripts/
 | V4 `execution reverted` | Called PoolManager directly from EOA | Use V4SwapRouter contract instead |
 | V4 swap `Insufficient allowance` | Tokens not approved to SwapRouter | Keeper auto-approves on startup (approve.go) |
 | Keeper crashes (ETH < 0.1) | Insufficient gas | Fund keeper from Sepolia faucet |
+| Keeper container crash-loops on Cloudflare | RPC 429 at startup (keeper `log.Fatalf`s, no retry) | Use an RPC endpoint without a tight per-second limit (e.g. publicnode); set the `SEPOLIA_RPC_URL`/`SEPOLIA_WS_URL` secrets accordingly |
 
 ---
 
