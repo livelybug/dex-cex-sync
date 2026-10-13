@@ -197,6 +197,17 @@ How it works:
 - `deploy/config.json` + `deploy/contracts.json` are baked into the image (`keeper/Dockerfile`); the local docker-compose flow still volume-mounts its own copies over them.
 - SQLite lives on the container's ephemeral disk (`/data/keeper.db`); Cloudflare Containers have no volumes. Data persists while the instance runs and resets on image redeploy or host migration (accepted tradeoff, 2026-10-13).
 
+Managing the deployed container — `deploy/cloudflare-keeper.sh` wraps the wrangler CLI:
+
+| Command | Action |
+|---------|--------|
+| `./deploy/cloudflare-keeper.sh status` | Show container app + instance state and the live `/api/keeper-status` output |
+| `./deploy/cloudflare-keeper.sh stop` | Delete the container app (the Worker stays up; `/api/*` is down until `start`) |
+| `./deploy/cloudflare-keeper.sh start` | Deploy Worker + container from `cloudflare/wrangler.jsonc`, then wait until the keeper answers |
+| `./deploy/cloudflare-keeper.sh restart` | stop + start |
+
+All subcommands need `npx wrangler login`; `start`/`restart` additionally build the image, so they need Docker — the script auto-starts colima (`--vz-rosetta`) on macOS if it is installed but not running. Every stop→start cycle resets SQLite history (ephemeral disk, see above) while Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15).
+
 ---
 
 ## Script Reference
