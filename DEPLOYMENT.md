@@ -201,7 +201,7 @@ Managing the deployed container — `deploy/cloudflare-keeper.sh`:
 
 | Command | Action |
 |---------|--------|
-| `./deploy/cloudflare-keeper.sh status` | Show container app + instance state and the live `/api/keeper-status` output |
+| `./deploy/cloudflare-keeper.sh status` | Show container app + instance state and the live `/api/keeper-status` output (probes the API only when an instance is running — status never wakes a stopped container) |
 | `./deploy/cloudflare-keeper.sh stop` | Stop the running instance via the authenticated `/admin/stop` endpoint — the container application stays deployed |
 | `./deploy/cloudflare-keeper.sh start` | Wake the container (any request auto-starts it) and wait until the keeper answers |
 | `./deploy/cloudflare-keeper.sh restart` | stop + start |

@@ -4,6 +4,8 @@
 # Usage: deploy/cloudflare-keeper.sh {status|stop|start|restart}
 #
 #   status   container app + instance state, and the live keeper API status
+#            (probes the API only when an instance is running — status never
+#            wakes a stopped container)
 #   stop     stop the running instance via POST /admin/stop (Worker secret
 #            ADMIN_TOKEN); the container application stays deployed
 #   start    wake the container — any request auto-starts it — and wait for
@@ -35,6 +37,16 @@ apps = [a for a in json.load(sys.stdin) if a["name"] == os.environ["CONTAINER_AP
 print(apps[0]["id"] if apps else "")'
 }
 
+instance_state() {
+  local id
+  id="$(app_id)"
+  [[ -z "$id" ]] && return 0
+  npx wrangler containers instances "$id" --json 2>/dev/null | python3 -c '
+import json, sys
+instances = json.load(sys.stdin)
+print(instances[0]["state"] if instances else "")'
+}
+
 print_instances() {
   npx wrangler containers instances "$1" --json 2>/dev/null | python3 -c '
 import json, sys
@@ -54,20 +66,37 @@ cmd_status() {
     echo "container app '$CONTAINER_APP' ($id)"
     print_instances "$id"
   fi
-  echo "live keeper API ($WORKER_URL):"
-  if curl -fsS --max-time 15 "$WORKER_URL/api/keeper-status" | python3 -m json.tool; then
-    :
+  if [[ "$(instance_state)" == "running" ]]; then
+    echo "live keeper API ($WORKER_URL):"
+    if curl -fsS --max-time 15 "$WORKER_URL/api/keeper-status" | python3 -m json.tool; then
+      :
+    else
+      echo "  unreachable (container stopped, sleeping, or still starting)"
+    fi
   else
-    echo "  unreachable (container stopped, sleeping, or still starting)"
+    echo "container stopped — start with: $0 start"
   fi
 }
 
 cmd_stop() {
+  local state i
   echo "stopping container instance..."
   curl -fsS --max-time 120 -X POST \
     -H "Authorization: Bearer $(admin_token)" \
-    "$WORKER_URL/admin/stop"
-  echo "stopped. The container application stays deployed; SQLite history resets on next start (ephemeral disk)."
+    "$WORKER_URL/admin/stop" >/dev/null \
+    || die "stop request failed (is ADMIN_TOKEN correct?)"
+  state=running
+  for i in $(seq 1 18); do # up to 90 s
+    state="$(instance_state)"
+    [[ "$state" != "running" ]] && break
+    sleep 5
+  done
+  if [[ "$state" == "running" ]]; then
+    echo "warning: instance still reports running after 90 s (state may lag; check: $0 status)"
+  else
+    echo "stopped (instance state: ${state:-none}). The container application stays deployed;"
+    echo "SQLite history resets on next start (ephemeral disk)."
+  fi
 }
 
 cmd_start() {
