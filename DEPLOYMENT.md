@@ -145,6 +145,30 @@ docker compose up --build -d
 | Keeper API | 8080 | `curl http://localhost:8080/api/keeper-status` |
 | UI | 3000 | `http://localhost:3000/` |
 
+
+### nginx
+
+No — nginx isn't a standalone service here, and in the TEST_ENV.md flow it doesn't run at all. It exists in exactly one place: baked inside the `ui` Docker image ([Dockerfile:16-19](ui/Dockerfile#L16-L19) — `FROM nginx:alpine`, with [nginx.conf](ui/nginx.conf) copied in). The container that serves the UI *is* nginx; there's no separate nginx service.
+
+**What TEST_ENV.md actually starts** (confirmed in the scripts):
+
+| Process | Started by | Listens on |
+|---|---|---|
+| Keeper (Go binary) | [start-local.sh:23](scripts/start-local.sh#L23) → `go run ./cmd/keeper` | `:8080` |
+| UI | [start-ui.sh:13](scripts/start-ui.sh#L13) → `npm run dev` (Vite dev server) | `:5173` |
+
+Two bare processes on your machine. No Docker, no nginx, and [nginx.conf](ui/nginx.conf) is read by nothing — in this mode it's not even "dead config", it simply isn't deployed.
+
+So the connection path when you follow TEST_ENV.md:
+
+```
+browser (localhost:5173) ──► http://localhost:8080/api/...   ← keeper.ts:62 fallback
+```
+
+Cross-origin (5173 → 8080), allowed by keeper's `CORS: *`. The `VITE_KEEPER_API_URL` comment in [start-ui.sh:11](scripts/start-ui.sh#L11) says the code default already covers it, so nothing is set.
+
+The only deployment that involves nginx is `docker compose up` in [deploy/](deploy/), where the single `ui` container runs nginx serving the built files on `:3000` (with the `/api/` proxy still unreachable, and `keeper` in `proxy_pass` resolving via the compose network). The two flows share no infrastructure — same code, completely different serving stacks.
+
 ---
 
 ## Script Reference

@@ -67,3 +67,5 @@ keeper/keeper
 contracts/foundry.lock
 
 temp/
+.agents
+.claude
