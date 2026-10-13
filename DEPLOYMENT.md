@@ -208,6 +208,17 @@ Managing the deployed container — `deploy/cloudflare-keeper.sh`:
 
 `stop` authenticates with the `ADMIN_TOKEN` Worker secret, read from `deploy/.env` (or the `ADMIN_TOKEN` environment variable); set it once with `openssl rand -hex 32` and `wrangler secret put ADMIN_TOKEN`. `status` needs `npx wrangler login`. Stop/start needs no Docker or image rebuild, but every stop→start cycle resets SQLite history (ephemeral disk, see above); Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15). Note: Durable Objects keep running old class code until restarted, so a shim code change only takes effect after a container restart (stop, then start).
 
+Rotating `ADMIN_TOKEN` — Cloudflare secrets are write-only (the dashboard/API never shows them back), so `deploy/.env` is the only readable copy:
+
+```bash
+openssl rand -hex 32                          # new token
+# 1. replace the ADMIN_TOKEN= line in deploy/.env with it
+# 2. update the Worker secret:
+cd cloudflare && npx wrangler secret put ADMIN_TOKEN   # paste when prompted
+```
+
+The live Durable Object pins the Worker version — and its secrets — that it started with, so the new token only takes effect after a container restart (`./deploy/cloudflare-keeper.sh restart`); until then the old token still works.
+
 ---
 
 ## Script Reference
