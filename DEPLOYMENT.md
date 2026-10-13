@@ -237,6 +237,8 @@ curl -sI https://dex-cex-sync.livelybug.workers.dev/    # 200 → UI is up
 
 To confirm the build variable is baked in, fetch the page's `/assets/index-*.js` bundle and grep it for `dex-keeper.livelybug.workers.dev` (a miss means the UI will call `localhost:8080` instead).
 
+Manual redeploy — `deploy/cloudflare-ui.sh` does the whole sequence (build with the keeper URL baked in → `wrangler deploy` → verify the served bundle, retrying while a fresh version propagates). Pushes to `main` normally redeploy via the Git-connected build; the script is the escape hatch.
+
 ---
 
 ## Script Reference
