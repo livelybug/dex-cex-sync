@@ -221,6 +221,29 @@ The live Durable Object pins the Worker version — and its secrets — that it 
 
 ---
 
+## 12. Deploy UI to Cloudflare Pages
+
+Git-integrated Pages project at `https://dex-cex-sync.pages.dev`: every push to `main` redeploys automatically; pull requests get preview deployments. Created once in the Cloudflare dashboard (Workers & Pages → Create → Pages → Import an existing Git repository — Git-integration projects cannot be created with wrangler):
+
+| Setting | Value |
+|---------|-------|
+| Repository | `livelybug/dex-cex-sync` |
+| Production branch | `main` |
+| Root directory | `ui/` |
+| Build command | `npm run build` |
+| Build output directory | `dist` |
+
+Build environment variables (Settings → Variables, scoped to Production **and** Preview):
+
+| Variable | Value | Why |
+|----------|-------|-----|
+| `VITE_KEEPER_API_URL` | `https://dex-keeper.livelybug.workers.dev` | Baked into the bundle at build time ([keeper.ts:62](ui/src/api/keeper.ts#L62)); without it the UI calls `localhost:8080` |
+| `NODE_VERSION` | `22` | Pages' default build Node is EOL 18; Vite 8 needs ≥ 20.19 |
+
+The keeper answers cross-origin with `CORS: *` ([api.go:73](keeper/internal/api/api.go#L73)), so the browser on pages.dev calls the workers.dev API directly. Never `wrangler pages deploy` to this project — a Direct Upload deployment permanently disconnects the Git integration.
+
+---
+
 ## Script Reference
 
 ```
