@@ -27,6 +27,11 @@ export class KeeperContainer extends Container<Env> {
   // WebSocket loop does not count as activity. Intentionally empty: not
   // calling stop()/destroy() means the container never sleeps.
   override async onActivityExpired(): Promise<void> {}
+
+  override onError(error: unknown): unknown {
+    console.error("keeper container error:", error);
+    throw error;
+  }
 }
 
 export default {
