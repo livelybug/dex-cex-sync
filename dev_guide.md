@@ -50,7 +50,7 @@ git worktree add ../ui ui/feat/base
 
 Install skills in skills-lock.json
 ```bash
-npx skills install
+npx skills experimental_install
 ```
 
 ### contracts/
