@@ -221,6 +221,38 @@ The live Durable Object pins the Worker version — and its secrets — that it 
 
 ---
 
+## 12. Deploy UI to Cloudflare (Workers static assets)
+
+The UI is hosted as a Worker with static assets at `https://dex-cex-sync.livelybug.workers.dev` — the same `*.livelybug.workers.dev` zone as the keeper. It was created through the dashboard's Git-connected flow (Workers & Pages → Create → import `livelybug/dex-cex-sync`, building `ui/` with `npm run build`), not as a classic Pages project: the flow lands on Workers static assets, Cloudflare's current static-hosting path, so there is no pages.dev URL (deliberate, 2026-10-13). Every push to `main` triggers a rebuild. Build settings and variables live in the dashboard (Worker → dex-cex-sync → Settings → Build):
+
+| Variable | Value | Why |
+|----------|-------|-----|
+| `VITE_KEEPER_API_URL` | `https://dex-keeper.livelybug.workers.dev` | Baked into the bundle at build time ([keeper.ts:62](ui/src/api/keeper.ts#L62)); without it the UI calls `localhost:8080` |
+
+Setting or changing `VITE_KEEPER_API_URL` — it is a **build-time** variable: Vite bakes the value into the JS bundle during `npm run build`, so changing it always requires a rebuild+redeploy; editing the deployed Worker alone does nothing.
+
+- **Cloudflare Git builds:** dashboard → Worker `dex-cex-sync` → Settings → Build → Variables → set `VITE_KEEPER_API_URL` = `https://dex-keeper.livelybug.workers.dev`, then rebuild (push to `main`, or run `./deploy/cloudflare-ui.sh`).
+- **Manual build from `ui/`:** `VITE_KEEPER_API_URL=https://dex-keeper.livelybug.workers.dev npm run build`
+- **Unset (local dev, §10):** the UI falls back to `http://localhost:8080`.
+
+The keeper answers cross-origin with `CORS: *` ([api.go:73](keeper/internal/api/api.go#L73)), so the browser on the workers.dev origin calls the keeper API directly. Verify a deployment:
+
+```bash
+curl -sI https://dex-cex-sync.livelybug.workers.dev/    # 200 → UI is up
+```
+
+To confirm the build variable is baked in, fetch the page's `/assets/index-*.js` bundle and grep it for `dex-keeper.livelybug.workers.dev` (a miss means the UI will call `localhost:8080` instead).
+
+Manual redeploy — `deploy/cloudflare-ui.sh`:
+
+```bash
+./deploy/cloudflare-ui.sh
+```
+
+Builds `ui/` with `VITE_KEEPER_API_URL` baked in, deploys via `npx wrangler deploy` (`ui/wrangler.jsonc`, static assets only), then verifies the served bundle — keeper URL present, no `localhost:8080` fallback — retrying up to 30 s while the fresh version propagates (a new version can 404 briefly at the edge). Needs `npx wrangler login`; no Docker (no image build, unlike the keeper §11). Pushes to `main` normally redeploy via the Git-connected build — the script is the escape hatch.
+
+---
+
 ## Script Reference
 
 ```
