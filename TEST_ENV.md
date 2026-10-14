@@ -1,6 +1,6 @@
 # 测试环境搭建指南
 
-链上合约已部署在 Sepolia 测试网，本文档仅指导启动本地 Keeper 和前端 UI。
+链上合约已部署在 Sepolia 测试网，本文档仅指导启动本地 Keeper 和前端 UI。云端部署（Keeper → Cloudflare Containers，UI → Workers 静态资源）见 [DEPLOYMENT.md](DEPLOYMENT.md) §11–§12：推送 `main` 会自动重新部署 UI，`./deploy/cloudflare-keeper.sh` 与 `./deploy/cloudflare-ui.sh` 负责管理。本地流程保留，但云端部署是当前主路径。
 
 ## 前置条件
 
@@ -12,14 +12,15 @@
 
 ## 1. 确认配置文件
 
-`deploy/.env` 已预填 Sepolia RPC 和 Keeper 私钥，确认以下四项存在即可：
+`deploy/.env` 已预填 Sepolia RPC 和 Keeper 私钥，确认以下三项存在即可：
 
 ```
 SEPOLIA_RPC_URL=https://...
 SEPOLIA_WS_URL=wss://...
 PRIVATE_KEY=...
-KEEPER_ADDR=0x...
 ```
+
+KEEPER_ADDR 已不再需要——Keeper 地址由 `PRIVATE_KEY` 推导（DEPLOYMENT.md §6）。
 
 `deploy/contracts.json` 和 `deploy/config.json` 包含已部署的合约地址，无需修改。
 
