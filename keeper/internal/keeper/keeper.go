@@ -335,16 +335,6 @@ if pool.IsDerived {
 				pool.Pair, pool.Version, binanceSymbol, binancePrice, chainPrice, deviation*100, pool.BaseToken.Hex())
 		}
 
-		snapshotConfigs = append(snapshotConfigs, monitor.PoolConfig{
-			Address:    pool.Address,
-			Version:    string(pool.Version),
-			Pair:       pool.Pair,
-			BaseToken:  pool.BaseToken,
-			QuoteToken: pool.QuoteToken,
-			IsDerived:  pool.IsDerived,
-			DerivedFrom: pool.DerivedFrom,
-		})
-
 		// Check if correction needed
 		if !monitor.IsOverThreshold(deviation) {
 			log.Printf("deviation %.4f%% for %s within threshold, skipping", deviation*100, pool.Pair)
@@ -354,7 +344,7 @@ if pool.IsDerived {
 		log.Printf("deviation %.4f%% for %s exceeds threshold, will correct", deviation*100, pool.Pair)
 
 		// Determine correction direction
-		tokenIn, _ := executor.DetermineDirection(deviation, pool.BaseToken, pool.QuoteToken)
+		tokenIn, isSellBase := executor.DetermineDirection(deviation, pool.BaseToken, pool.QuoteToken)
 
 		// Compute reserve limit in token units expected by search.go.
 		reserveLimit := computeReserveLimit(pp, tokenIn, pool)
@@ -381,6 +371,7 @@ var targetPrice float64
 			pool.Client,
 			common.HexToAddress(pool.Address),
 			tokenIn,
+			isSellBase,
 			targetPrice,
 			reserveLimit,
 			executor.DefaultSearchConfig(),
@@ -465,7 +456,43 @@ func (k *Keeper) checkStartup(ctx context.Context) error {
 		return fmt.Errorf("insufficient ETH for gas: have %s wei, need 1 ETH", balance.String())
 	}
 
+	if err := checkContractsHaveCode(ctx, k.rpc, k.cfg); err != nil {
+		return fmt.Errorf("contract code check: %w", err)
+	}
+
 	log.Printf("Startup check passed: ETH balance = %s wei", balance.String())
+	return nil
+}
+
+// codeCaller is the subset of ethclient.Client needed to check contract code.
+type codeCaller interface {
+	CodeAt(ctx context.Context, contract common.Address, blockNumber *big.Int) ([]byte, error)
+}
+
+// checkContractsHaveCode fails if any configured contract address holds no
+// bytecode. Calls to code-less addresses return empty data instead of erroring,
+// which is how the dead quoter addresses of issue #15 hid for weeks.
+func checkContractsHaveCode(ctx context.Context, caller codeCaller, cfg *config.Config) error {
+	contracts := []struct{ name, address string }{
+		{"v2Factory", cfg.UniswapV2.Factory},
+		{"v2Router", cfg.UniswapV2.Router},
+		{"v3Factory", cfg.UniswapV3.Factory},
+		{"v3Quoter", cfg.UniswapV3.QuoterV2},
+		{"v3Router", cfg.UniswapV3.SwapRouter},
+		{"v4PoolManager", cfg.UniswapV4.PoolManager},
+		{"v4Quoter", cfg.UniswapV4.Quoter},
+		{"v4Router", cfg.UniswapV4.SwapRouter},
+	}
+	for _, c := range contracts {
+		addr := common.HexToAddress(c.address)
+		code, err := caller.CodeAt(ctx, addr, nil)
+		if err != nil {
+			return fmt.Errorf("eth_getCode %s: %w", c.name, err)
+		}
+		if len(code) == 0 {
+			return fmt.Errorf("%s %s has no contract code; check deploy/contracts.json", c.name, addr.Hex())
+		}
+	}
 	return nil
 }
 

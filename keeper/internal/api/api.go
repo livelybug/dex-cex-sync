@@ -63,6 +63,7 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/price-history", a.handlePriceHistory)
 	mux.HandleFunc("/api/transactions", a.handleTransactions)
+	mux.HandleFunc("/api/corrections", a.handleCorrections)
 	mux.HandleFunc("/api/balances", a.handleBalances)
 	mux.HandleFunc("/api/keeper-status", a.handleKeeperStatus)
 	return corsMiddleware(mux)
@@ -117,6 +118,21 @@ func (a *API) handleTransactions(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.store.QuerySwapEvents(r.URL.Query().Get("address"))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("query swap events: %v", err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, rows)
+}
+
+func (a *API) handleCorrections(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	rows, err := a.store.QueryCorrectionLogs(r.URL.Query().Get("pool"))
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("query correction logs: %v", err))
 		return
 	}
 

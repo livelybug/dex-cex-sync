@@ -249,20 +249,30 @@ func (c *V4Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 		return nil, fmt.Errorf("failed to parse V4 Quoter ABI: %w", err)
 	}
 
-	var amountOut *big.Int
-	err = c.callContract(ctx, c.quoter, quoterABI, "quoteExactInputSingle", &amountOut,
-		poolKey,
-		zeroForOne,
-		amountIn,
-		[]byte{},
-	)
+	quoteParams := struct {
+		PoolKey     V4PoolKey
+		ZeroForOne  bool
+		ExactAmount *big.Int
+		HookData    []byte
+	}{
+		PoolKey:     poolKey,
+		ZeroForOne:  zeroForOne,
+		ExactAmount: amountIn,
+		HookData:    []byte{},
+	}
+
+	var out struct {
+		AmountOut   *big.Int
+		GasEstimate *big.Int
+	}
+	err = c.callContract(ctx, c.quoter, quoterABI, "quoteExactInputSingle", &out, quoteParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to quote swap via Quoter: %w", err)
 	}
 
 	return &SwapQuote{
 		AmountIn:  amountIn,
-		AmountOut: amountOut,
+		AmountOut: out.AmountOut,
 		TokenIn:   tokenIn,
 		TokenOut:  tokenOut,
 	}, nil
@@ -361,8 +371,12 @@ const v4PoolManagerFullABI = `[
 	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"},{"components":[{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"int256","name":"amountSpecified","type":"int256"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IPoolManager.SwapParams","name":"params","type":"tuple"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"name":"swap","outputs":[{"internalType":"int256","name":"delta","type":"int256"}],"stateMutability":"payable","type":"function"}
 ]`
 
+// v4QuoterABI matches the V4Quoter deployed on Sepolia (etherscan-verified):
+// quoteExactInputSingle takes a single QuoteExactSingleParams tuple
+// (selector 0xaa9d21cb; the older flat-params selector 0x6501a3ce reverts) and
+// returns (amountOut, gasEstimate).
 const v4QuoterABI = `[
-	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"},{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"uint128","name":"exactAmount","type":"uint128"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"name":"quoteExactInputSingle","outputs":[{"internalType":"uint256","name":"amountOut","type":"uint256"}],"stateMutability":"nonpayable","type":"function"}
+	{"inputs":[{"components":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct V4PoolManager.PoolKey","name":"poolKey","type":"tuple"},{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"uint128","name":"exactAmount","type":"uint128"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"internalType":"struct V4Quoter.QuoteExactSingleParams","name":"params","type":"tuple"}],"name":"quoteExactInputSingle","outputs":[{"internalType":"uint256","name":"amountOut","type":"uint256"},{"internalType":"uint256","name":"gasEstimate","type":"uint256"}],"stateMutability":"nonpayable","type":"function"}
 ]`
 
 // V4SwapEventSignature is the Keccak256 hash of the V4 Swap event.

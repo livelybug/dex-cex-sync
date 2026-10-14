@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"dex-cex-sync/keeper/internal/chain"
+	"dex-cex-sync/keeper/internal/config"
 	"dex-cex-sync/keeper/internal/db"
 	"dex-cex-sync/keeper/internal/executor"
 	"dex-cex-sync/keeper/internal/monitor"
@@ -29,6 +30,10 @@ type keeperBalanceRPC struct {
 func (r *keeperBalanceRPC) GetBalance(_ context.Context, _ common.Address, _ string) (*hexutil.Big, error) {
 	balance := hexutil.Big(*new(big.Int).Set(r.balance))
 	return &balance, nil
+}
+
+func (r *keeperBalanceRPC) GetCode(_ context.Context, _ common.Address, _ string) (hexutil.Bytes, error) {
+	return hexutil.Bytes{0x60, 0x80}, nil
 }
 
 type errorTrader struct {
@@ -64,6 +69,7 @@ func TestRunReturnsSubmitLoopAsyncError(t *testing.T) {
 	wsClient := monitor.NewWSClient("ws://unused")
 
 	k := &Keeper{
+		cfg:        testConfig(),
 		store:      store,
 		rpc:        rpcClient,
 		ws:         wsClient,
@@ -141,6 +147,25 @@ func TestComputeReserveLimitReturnsTokenUnitCap(t *testing.T) {
 	}
 }
 
+func testConfig() *config.Config {
+	return &config.Config{
+		UniswapV2: config.V2Config{
+			Factory: "0x00000000000000000000000000000000000000a1",
+			Router:  "0x00000000000000000000000000000000000000a2",
+		},
+		UniswapV3: config.V3Config{
+			Factory:    "0x00000000000000000000000000000000000000a3",
+			QuoterV2:   "0x00000000000000000000000000000000000000a4",
+			SwapRouter: "0x00000000000000000000000000000000000000a5",
+		},
+		UniswapV4: config.V4Config{
+			PoolManager: "0x00000000000000000000000000000000000000a6",
+			Quoter:      "0x00000000000000000000000000000000000000a7",
+			SwapRouter:  "0x00000000000000000000000000000000000000a8",
+		},
+	}
+}
+
 func newBalanceRPCClient(t *testing.T, balance *big.Int) *ethclient.Client {
 	t.Helper()
 
@@ -159,4 +184,40 @@ func newBalanceRPCClient(t *testing.T, balance *big.Int) *ethclient.Client {
 	t.Cleanup(client.Close)
 
 	return client
+}
+
+type stubCodeCaller struct {
+	codes map[common.Address][]byte
+}
+
+func (s stubCodeCaller) CodeAt(_ context.Context, addr common.Address, _ *big.Int) ([]byte, error) {
+	return s.codes[addr], nil
+}
+
+func TestCheckContractsHaveCode(t *testing.T) {
+	cfg := testConfig()
+	codes := make(map[common.Address][]byte)
+	for _, addr := range []string{
+		cfg.UniswapV2.Factory, cfg.UniswapV2.Router,
+		cfg.UniswapV3.Factory, cfg.UniswapV3.QuoterV2, cfg.UniswapV3.SwapRouter,
+		cfg.UniswapV4.PoolManager, cfg.UniswapV4.Quoter, cfg.UniswapV4.SwapRouter,
+	} {
+		codes[common.HexToAddress(addr)] = []byte{0x60, 0x80} // some bytecode
+	}
+
+	if err := checkContractsHaveCode(context.Background(), stubCodeCaller{codes: codes}, cfg); err != nil {
+		t.Fatalf("expected nil error when all contracts have code, got: %v", err)
+	}
+
+	// A code-less contract (issue #15 defect 1) must fail fast with a message
+	// naming the contract and its address.
+	dead := common.HexToAddress(cfg.UniswapV4.Quoter)
+	delete(codes, dead)
+	err := checkContractsHaveCode(context.Background(), stubCodeCaller{codes: codes}, cfg)
+	if err == nil {
+		t.Fatal("expected error for code-less quoter")
+	}
+	if !strings.Contains(err.Error(), "v4Quoter") || !strings.Contains(err.Error(), dead.Hex()) {
+		t.Errorf("error should name contract and address, got: %v", err)
+	}
 }

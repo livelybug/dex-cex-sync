@@ -2,13 +2,17 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 
 	"dex-cex-sync/keeper/internal/chain"
 )
+
+var errQuoteBoom = errors.New("quoter unreachable")
 
 type mockQuerier struct {
 	quotes map[string]*chain.SwapQuote
@@ -56,7 +60,7 @@ func TestSearchOptimalAmountFindsValid(t *testing.T) {
 		},
 	}
 
-	result, err := SearchOptimalAmount(context.Background(), quoter, poolAddr, tokenIn, 70000.0, reserveLimit, DefaultSearchConfig())
+	result, err := SearchOptimalAmount(context.Background(), quoter, poolAddr, tokenIn, true, 70000.0, reserveLimit, DefaultSearchConfig())
 	if err != nil {
 		t.Fatalf("SearchOptimalAmount() error = %v", err)
 	}
@@ -86,7 +90,7 @@ func TestSearchOptimalAmountNoSolution(t *testing.T) {
 		},
 	}
 
-	_, err := SearchOptimalAmount(context.Background(), quoter, poolAddr, tokenIn, 70000.0, reserveLimit, DefaultSearchConfig())
+	_, err := SearchOptimalAmount(context.Background(), quoter, poolAddr, tokenIn, true, 70000.0, reserveLimit, DefaultSearchConfig())
 	if err == nil {
 		t.Error("SearchOptimalAmount() expected error when no solution exists")
 	}
@@ -94,7 +98,7 @@ func TestSearchOptimalAmountNoSolution(t *testing.T) {
 
 func TestSearchOptimalAmountZeroReserveLimit(t *testing.T) {
 	quoter := &mockQuerier{}
-	_, err := SearchOptimalAmount(context.Background(), quoter, common.Address{}, common.Address{}, 100.0, big.NewInt(0), DefaultSearchConfig())
+	_, err := SearchOptimalAmount(context.Background(), quoter, common.Address{}, common.Address{}, true, 100.0, big.NewInt(0), DefaultSearchConfig())
 	if err == nil {
 		t.Error("expected error for zero reserve limit")
 	}
@@ -102,8 +106,28 @@ func TestSearchOptimalAmountZeroReserveLimit(t *testing.T) {
 
 func TestSearchOptimalAmountNilReserveLimit(t *testing.T) {
 	quoter := &mockQuerier{}
-	_, err := SearchOptimalAmount(context.Background(), quoter, common.Address{}, common.Address{}, 100.0, nil, DefaultSearchConfig())
+	_, err := SearchOptimalAmount(context.Background(), quoter, common.Address{}, common.Address{}, true, 100.0, nil, DefaultSearchConfig())
 	if err == nil {
 		t.Error("expected error for nil reserve limit")
+	}
+}
+
+func TestSearchOptimalAmountAllQuotesFail(t *testing.T) {
+	// Every quote errors: the search must blame the quotes (and wrap the
+	// underlying error), not claim "no swap amount found" — that message
+	// hid defect 1 (dead quoter addresses) for weeks.
+	quoter := &mockQuerier{err: errQuoteBoom}
+	_, err := SearchOptimalAmount(
+		context.Background(), quoter, common.HexToAddress("0xpool"), common.HexToAddress("0xBTC"),
+		true, 70000.0, big.NewInt(1e18), DefaultSearchConfig(),
+	)
+	if err == nil {
+		t.Fatal("expected error when every quote fails")
+	}
+	if !errors.Is(err, errQuoteBoom) {
+		t.Errorf("error should wrap the quote error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "no swap amount found") {
+		t.Errorf("error should blame quote failures, not report no candidate: %v", err)
 	}
 }
