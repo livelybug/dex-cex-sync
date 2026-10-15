@@ -1,7 +1,7 @@
 # Bug: Keeper corrections not firing despite deviations exceeding ±1% threshold
 
 - **Date observed**: 2026-10-13
-- **Status**: Undiagnosed (found while fixing the V2 chart price line bug, branch `livelybug/fix-chart-price-lines`)
+- **Status**: Diagnosed (2026-10-14) — root cause found, see [issue #15](https://github.com/livelybug/dex-cex-sync/issues/15)
 - **Environment**: Local keeper (Sepolia), started via `scripts/start-local.sh`, API on `:8080`
 
 ## Symptom
@@ -61,7 +61,100 @@ Keeper stdout should contain per-block lines like
 `deviation -2.1234% for btc_usdt exceeds threshold, will correct` — if those appear but
 no transactions follow, the failure is in steps 2–3 above.
 
-## Related
+## Diagnosis (2026-10-14) — issue #15
 
-- [v2-pool-price-out-of-sync.md](v2-pool-price-out-of-sync.md) — the V2 pool's -90%
-  deviation is by design (not corrected), documented separately with remediation options.
+Root cause: the quoter addresses in `deploy/contracts.json` (from the hardcoded
+`UNISWAP_SEPOLIA` table in `contracts/scripts/export-config.ts`) point to
+addresses with **no contract code** (`eth_getCode` = 0, nonce 0, balance 0).
+Every `QuoteSwap` eth_call returns empty data → ABI unpack error → swallowed by
+`SearchOptimalAmount` (`executor/search.go:62` `continue`) → "no swap amount
+found" → keeper WARNs and skips every block. `correction_logs` has 0 rows
+because `InsertCorrectionLog` only runs on submit attempts. The WARNs predicted
+above are in the keeper stdout.
+
+Two further defects block corrections even after fixing the addresses:
+
+1. **V4 ABI mismatch** — the deployed Sepolia Quoter
+   (`0x61b3f2011a92d183c7dbadbda940a7555ccf9227`) implements the newer
+   struct-param `quoteExactInputSingle` (selector `0xaa9d21cb`, verified in
+   runtime bytecode); the keeper's ABI packs flat params (`0x6501a3ce`) →
+   `execution reverted`.
+2. **Buy-direction inversion** — `estimateDeviationAfterSwap`
+   (`executor/search.go:130`) compares `AmountOut/AmountIn` (base-per-quote
+   when buying base) against the quote-per-base target price, so buy-side
+   corrections can never find a candidate. All monitored pools currently
+   deviate negative (buy side).
+
+Correct addresses (verified on-chain, sourced from Uniswap docs):
+
+- v3 QuoterV2: `0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3`
+- v4 Quoter:   `0x61b3f2011a92d183c7dbadbda940a7555ccf9227`
+
+Repro harness: `keeper/debug/repro-corrections/` — `go run ./debug/repro-corrections`
+from `keeper/` with `../deploy/.env` sourced; quoter overrides via
+`REPRO_V3_QUOTER` / `REPRO_V4_QUOTER`; deterministic buy/sell proof via
+`go test ./debug/repro-corrections -run 'TestRepro_Buy|TestControl' -v`.
+
+
+---
+
+Explain for 5 year old
+
+Four little stories. Each one is a reason the keeper's "should I make a correction trade?" question fails silently.
+
+## 1. The typo'd mailing address
+
+A blockchain address is a mailing address. The keeper mails "please quote this swap" letters to an address where **no building exists** — someone fat-fingered the address when typing it into the config.
+
+```mermaid
+flowchart LR
+    K[📮 Keeper] -->|"quote this swap?"| A["config says 0x…3b86\n🏠 empty lot"]
+    A -->|"returns an empty envelope\n(no error message!) ⚠️"| K
+    K -.->|"should have mailed to"| B["real Quoter 0x…2FB3\n🏢 has the answer"]
+```
+
+The nasty part: Ethereum's post office **doesn't return-to-sender**. Mailing to an empty lot returns an empty envelope (`0x`), not an error. So the keeper thinks "no useful answer" instead of "wrong address" — and blames the wrong thing.
+
+Both typos are *corrupted copies of real addresses*: the v3 one shares its first half with the real Sepolia QuoterV2; the v4 one shares its first half with the **mainnet** Quoter — a copy-paste from the wrong page.
+
+## 2 & 3. The doorbell code (selector) and the boxed arguments
+
+You can't call a contract function by name — you call it by a **4-digit doorbell code**: the first 4 bytes of a hash of the function *signature*. Change the signature even slightly → different code → nobody answers.
+
+The new Quoter changed how `quoteExactInputSingle` takes its arguments:
+
+```mermaid
+flowchart TD
+    subgraph OLD ["OLD signature the keeper presses"]
+        direction LR
+        A1[PoolKey] & A2[bool] & A3[amount] & A4[bytes] -->|"passed one-by-one"| B1[🔔 0x6501a3ce]
+    end
+    subgraph NEW ["NEW signature the contract has"]
+        direction LR
+        C1[PoolKey] & C2[bool] & C3[amount] & C4[bytes] --> P["📦 QuoteExactSingleParams\n(one box = a struct)"] --> B2[🔔 0xaa9d21cb]
+    end
+    B1 -->|"❌ no such doorbell → execution reverted"| X[🚪]
+    B2 -->|"✅ answered"| Y[💬 quote]
+```
+
+Same 4 pieces of info — old way you hand them over **loose**, new way you **pack them in a box** (that's what a *struct* is). The wrapping changes the signature, the signature changes the hash, the hash changes the doorbell code.
+
+So "re-wrap params as `QuoteExactSingleParams`" simply means: **put the keeper's arguments in the box** so it presses the doorbell the new contract actually has.
+
+## 4. The upside-down price
+
+A price is always "how much of A per 1 of B" — and every price has a flipped twin:
+
+```text
+1 BTC = 81,261 USDT     ←→      1 USDT = 0.0000123 BTC
+```
+
+The keeper wants a price in **USDT-per-BTC** (81,261). But when *buying* BTC, you feed USDT in and get BTC out, so out÷in gives the **BTC-per-USDT** twin (0.0000123). Comparing them:
+
+```mermaid
+flowchart LR
+    Q["estimated price\n0.0000123\n(BTC per USDT 🙃)"] <-->|"vs"| T["target price\n81,261\n(USDT per BTC ✅)"]
+    Q & T --> C{{"looks like −100% off\n→ 'this swap can't fix anything'\n→ reject every candidate"}}
+```
+
+It's like checking a receipt in **dollars-per-yen** against a price tag in **yen-per-dollars** — even a perfectly-priced trade looks catastrophically wrong, so nothing is ever good enough, and no correction ever fires. The fix is one `if`: divide in the **other direction** when buying (use in÷out), so both sides of the market speak the same price units.
