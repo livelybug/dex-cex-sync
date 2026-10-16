@@ -151,14 +151,19 @@ func (c *V3Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 	}, nil
 }
 
-// Uniswap sqrt price limit constants.
-// sqrtPriceLimitX96=0 always reverts. Use MIN+1 for zeroForOne, MAX-1 for !zeroForOne.
-const MinSqrtRatioPlusOne = 4295128739 // MIN_SQRT_RATIO + 1
+// Uniswap sqrt price limit constants. TickMath bounds are identical in
+// v3-core and v4-core: MIN_SQRT_RATIO = 4295128739,
+// MAX_SQRT_RATIO = 1461446703485210103287273052203988822378723970342.
+// sqrtPriceLimitX96=0 always reverts. Use MIN+1 for zeroForOne, MAX-1 for
+// !zeroForOne; pools reject limits outside (MIN, MAX) — v3 with 'SPL', v4
+// with PriceLimitOutOfBounds.
+const MinSqrtRatioPlusOne = 4295128740 // TickMath.MIN_SQRT_RATIO + 1
 
-// maxSqrtRatioMinusOne returns MAX_SQRT_RATIO - 1 as a big.Int.
+// maxSqrtRatioMinusOne returns TickMath.MAX_SQRT_RATIO - 1 as a big.Int.
+// MAX_SQRT_RATIO is sqrt(2^128)*2^96 ≈ 1.4614e48, NOT 2^160-1 — a 2^160-2
+// limit here reverted every !zeroForOne swap with 'SPL'.
 func maxSqrtRatioMinusOne() *big.Int {
-	// MAX_SQRT_RATIO = 2^160 - 1
-	maxSqrtRatio := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 160), big.NewInt(1))
+	maxSqrtRatio, _ := new(big.Int).SetString("1461446703485210103287273052203988822378723970342", 10)
 	return new(big.Int).Sub(maxSqrtRatio, big.NewInt(1))
 }
 
