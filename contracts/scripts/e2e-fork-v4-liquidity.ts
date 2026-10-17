@@ -328,7 +328,11 @@ async function startAnvilFork(): Promise<AnvilFork> {
       output += d.toString();
       if (output.length > 4000) output = output.slice(-4000);
     };
-    const proc = spawn("anvil", ["--fork-url", forkUrl, "--port", String(port), "--quiet"], {
+    // Pin the fork to a pre-seed block so the red control (verification must
+    // fail before seeding) stays reproducible now that the live pools are
+    // seeded: forking latest state would inherit non-zero liquidity. First
+    // live seeding tx landed at block 11933765 (issue #16, 2026-10-17).
+    const proc = spawn("anvil", ["--fork-url", forkUrl, "--fork-block-number", "11933764", "--port", String(port), "--quiet"], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     proc.stdout?.on("data", track);
