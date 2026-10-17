@@ -197,3 +197,78 @@ initialized — nonzero slot0/tick proves it.
 | v4 btc_usdt poolId | `0xee5774ed937a22a336ba15ba064a69bdc3952dcdc6def23de150fd8b0be6995d` |
 | v4 eth_usdt poolId | `0xd13ec0a9edaf86aa6fe1039ca9fdb10f76a7e71de1a9272fe2b59687696ef2a0` |
 | v4 eth_btc poolId | `0x8db030bfb214678a2dbf1cbe4d932d5ce70077eba2a0adc7e05840aa183102f1` |
+
+# Explain
+
+**One WARN burst, two independent causes — the keeper is healthy; the v4 pools are empty.**
+
+## 1 · Map log lines → causes
+
+```text
+WARN burst 10:11:42–10:11:50
+├─ ① eth_usdt "all 20 quotes failed: execution reverted"   10:11:42
+│     cause: v4 pools have liquidity = 0 (issue #16) — real defect, on-chain
+├─ ② eth_btc "…context canceled"                            10:11:50
+│     cause: SIGINT/SIGTERM shutdown canceled the in-flight quote — benign
+└─ ③④ btc_usdt + eth_usdt "slot0 … context canceled"        10:11:50
+      cause: one buffered block raced ctx.Done → processBlock ran on dead ctx — benign
+```
+
+Decoding WARN ① — the revert is nested:
+
+```text
+"execution reverted"
+└─ 0x6190b2b0  UnexpectedRevertBytes(bytes)     ← Quoter's wrapper for simulation reverts
+   └─ 0x7a5ed734  NotEnoughLiquidity(bytes32)   ← the real error, from the pool
+      └─ arg = poolId …a9fdB10f… / …064A69bD…  ← exactly the pools in the log
+```
+
+No amount can quote against `liquidity = 0`, so all 20 candidates fail.
+
+## 2 · Timeline — why ② shows "context canceled" though its cause is also empty pools
+
+```mermaid
+sequenceDiagram
+    participant SIG as SIGINT/SIGTERM
+    participant K as Keeper
+    participant RPC as Infura eth_call
+
+    Note over K: 10:11:3x–42 · eth_usdt search
+    K->>RPC: quote ×20 (amounts 1,2,4,… doubling)
+    RPC-->>K: every one reverts NotEnoughLiquidity
+    K->>K: WARN ① 10:11:42 (last error = real revert)
+
+    Note over K: ~10:11:42 · eth_btc search starts (also reverting)
+    SIG->>K: 10:11:50 · cancel()  (main.go:181)
+    K->>RPC: in-flight quote aborted
+    RPC-->>K: Post …: context canceled
+    K->>K: WARN ② (shutdown masks the real revert)
+
+    K->>K: buffered block wins select vs ctx.Done
+    K->>RPC: slot0 extsload ×2 → already canceled
+    K->>K: WARN ③④ btc_usdt, eth_usdt
+```
+
+The only production `cancel()` site is `main.go:181` (signal handler, `main.go:225`); there is no timeout in the `processBlock` path, so `context canceled` can only mean shutdown.
+
+## 3 · Why it appeared after `535cbe7` — layers removed, defect exposed
+
+```text
+on-chain defect (present all along): deploy sets v4 pool PRICE, never liquidity
+      │
+layer 1  dead v2Factory ────────────── keeper failed startup check, never ran
+         removed by 3d1d740            → no WARNs at all
+      │
+layer 2  dead quoter addrs + wrong ABI ─ QuoteSwap errored before reaching the pool
+         removed by 535cbe7 (#15)
+      │
+now:     keeper runs, quotes reach the chain → truthful NotEnoughLiquidity every block
+```
+
+Suspected-range commits `4bd56d3` / `6b8e497` were **refuted**: quoting never touches the SPL constants (`v4.go:252-262` passes none; `v3.go:137` passes `0`), and `3d1d740` only affects V2 discovery.
+
+## 4 · What's next
+
+- **Actual fix (#16)**: seed the three v4 pools (e.g. `PositionManager.modifyLiquidity`, extending the V2/V3 pattern in `deploy-pools.ts`).
+- **Hardening**: distinct `NotEnoughLiquidity` handling / skip empty pools; report *first* error class in `SearchOptimalAmount` so shutdown cancels can't mask it; silence RPC aborts during shutdown.
+- **Feedback loop**: `source deploy/.env && go -C keeper run ./debug/repro-v4-liquidity -quick` — red until liquidity lands, green after. (Probe dir still uncommitted.)
