@@ -27,6 +27,8 @@ interface IV4PoolManager {
         bytes calldata hookData
     ) external returns (int256 delta);
 
+    function sync(address currency) external;
+
     function settle() external payable returns (uint256 paid);
 
     function take(address currency, address to, uint256 amount) external;
@@ -158,12 +160,16 @@ contract V4SwapRouter {
     }
 
     /// @notice Settle a currency debit (tokens we owe to PoolManager).
+    /// @dev The draft-era Sepolia PoolManager's settle() measures its own token
+    /// balance accumulated since the last sync(), so the owed amount must be
+    /// transferred directly to the PoolManager after sync(). Router-held funds
+    /// plus approve are invisible to it and unlock() reverts CurrencyNotSettled.
     function _settleCurrency(address currency, uint256 amount) internal {
         if (currency == address(0)) {
             poolManager.settle{value: amount}();
         } else {
-            IERC20(currency).transferFrom(owner, address(this), amount);
-            IERC20(currency).approve(address(poolManager), amount);
+            poolManager.sync(currency);
+            IERC20(currency).transferFrom(owner, address(poolManager), amount);
             poolManager.settle();
         }
     }

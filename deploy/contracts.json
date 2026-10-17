@@ -45,9 +45,10 @@
     "v3Factory": "0x0227628f3F023bb0B980b67D528571c95c6DaC1c",
     "v3Quoter": "0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3",
     "v3SwapRouter": "0x3bFA4769FB09eEfC5a80d6E87c3B9C650f7Ae48E",
+    "v4LiquidityRouter": "0xF361747dB4708c66D5AAc8B854a069741E4a3875",
     "v4PoolManager": "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543",
     "v4Quoter": "0x61b3f2011a92d183c7dbadbda940a7555ccf9227",
-    "v4SwapRouter": "0x8F32a565C39e60fa7A0cb4C78d54373b485f9511"
+    "v4SwapRouter": "0xbA4FbC0A23C0790bAfca46cF2007f61c6e7b8290"
   },
   "network": "sepolia"
 }

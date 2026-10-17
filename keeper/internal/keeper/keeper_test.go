@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http/httptest"
@@ -219,5 +220,126 @@ func TestCheckContractsHaveCode(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "v4Quoter") || !strings.Contains(err.Error(), dead.Hex()) {
 		t.Errorf("error should name contract and address, got: %v", err)
+	}
+}
+
+// fakeLiquidityClient is a chain.ChainClient that also implements the
+// chain.LiquidityReader capability, for exercising checkV4PoolsLiquidity.
+type fakeLiquidityClient struct {
+	version   chain.PoolVersion
+	liquidity *big.Int
+	err       error
+	gotAddr   common.Address
+}
+
+func (c *fakeLiquidityClient) GetPoolPrice(context.Context, common.Address) (*chain.PoolPrice, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+func (c *fakeLiquidityClient) QuoteSwap(context.Context, common.Address, common.Address, *big.Int) (*chain.SwapQuote, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+func (c *fakeLiquidityClient) ExecuteSwap(context.Context, common.Address, common.Address, *big.Int, *big.Int) (*types.Transaction, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+func (c *fakeLiquidityClient) PoolVersion() chain.PoolVersion {
+	return c.version
+}
+
+func (c *fakeLiquidityClient) GetLiquidity(_ context.Context, poolAddress common.Address) (*big.Int, error) {
+	c.gotAddr = poolAddress
+	return c.liquidity, c.err
+}
+
+// fakeVersionClient is a chain.ChainClient without the LiquidityReader
+// capability (like the V2/V3 clients), proving the guard skips non-V4 pools.
+type fakeVersionClient struct {
+	version chain.PoolVersion
+}
+
+func (c *fakeVersionClient) GetPoolPrice(context.Context, common.Address) (*chain.PoolPrice, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+func (c *fakeVersionClient) QuoteSwap(context.Context, common.Address, common.Address, *big.Int) (*chain.SwapQuote, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+func (c *fakeVersionClient) ExecuteSwap(context.Context, common.Address, common.Address, *big.Int, *big.Int) (*types.Transaction, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+func (c *fakeVersionClient) PoolVersion() chain.PoolVersion {
+	return c.version
+}
+
+func TestCheckStartupV4LiquidityZeroFatal(t *testing.T) {
+	poolAddr := "0x00000000000000000000000000000000000000d4"
+	client := &fakeLiquidityClient{version: chain.VersionV4, liquidity: big.NewInt(0)}
+	pools := []PoolEntry{
+		{Address: poolAddr, Version: chain.VersionV4, Pair: "btc_usdt", Client: client},
+	}
+
+	err := checkV4PoolsLiquidity(context.Background(), pools)
+	if err == nil {
+		t.Fatal("checkV4PoolsLiquidity() error = nil, want zero-liquidity fatal error")
+	}
+	if !strings.Contains(err.Error(), "zero liquidity") {
+		t.Errorf("error should mention zero liquidity, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), poolAddr) || !strings.Contains(err.Error(), "btc_usdt") {
+		t.Errorf("error should name pool address and pair, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "issue #16") {
+		t.Errorf("error should reference issue #16, got: %v", err)
+	}
+	if client.gotAddr != common.HexToAddress(poolAddr) {
+		t.Errorf("GetLiquidity called with %s, want %s", client.gotAddr.Hex(), poolAddr)
+	}
+}
+
+func TestCheckStartupV4LiquidityHealthy(t *testing.T) {
+	pools := []PoolEntry{
+		// V2 entry is ignored even though its client lacks LiquidityReader.
+		{Address: "0x00000000000000000000000000000000000000d2", Version: chain.VersionV2, Pair: "btc_usdt", Client: &fakeVersionClient{version: chain.VersionV2}},
+		{Address: "0x00000000000000000000000000000000000000d4", Version: chain.VersionV4, Pair: "eth_usdt", Client: &fakeLiquidityClient{version: chain.VersionV4, liquidity: big.NewInt(12345)}},
+	}
+
+	if err := checkV4PoolsLiquidity(context.Background(), pools); err != nil {
+		t.Fatalf("checkV4PoolsLiquidity() error = %v, want nil", err)
+	}
+}
+
+func TestCheckStartupV4LiquidityReadError(t *testing.T) {
+	readErr := errors.New("extsload call reverted")
+	pools := []PoolEntry{
+		{Address: "0x00000000000000000000000000000000000000d4", Version: chain.VersionV4, Pair: "eth_btc", Client: &fakeLiquidityClient{version: chain.VersionV4, err: readErr}},
+	}
+
+	err := checkV4PoolsLiquidity(context.Background(), pools)
+	if err == nil {
+		t.Fatal("checkV4PoolsLiquidity() error = nil, want read error")
+	}
+	if !errors.Is(err, readErr) {
+		t.Errorf("error should wrap the GetLiquidity error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "eth_btc") {
+		t.Errorf("error should name the pool pair, got: %v", err)
+	}
+}
+
+func TestCheckStartupV4LiquidityClientWithoutReaderFatal(t *testing.T) {
+	pools := []PoolEntry{
+		{Address: "0x00000000000000000000000000000000000000d4", Version: chain.VersionV4, Pair: "btc_usdt", Client: &fakeVersionClient{version: chain.VersionV4}},
+	}
+
+	err := checkV4PoolsLiquidity(context.Background(), pools)
+	if err == nil {
+		t.Fatal("checkV4PoolsLiquidity() error = nil, want missing LiquidityReader fatal error")
+	}
+	if !strings.Contains(err.Error(), "chain.LiquidityReader") {
+		t.Errorf("error should name the missing capability, got: %v", err)
 	}
 }

@@ -61,3 +61,10 @@ type ChainClient interface {
 	// PoolVersion returns which Uniswap version this client handles.
 	PoolVersion() PoolVersion
 }
+
+// LiquidityReader is an optional ChainClient capability. V4 clients implement
+// it because the draft-era Sepolia PoolManager exposes no getLiquidity view
+// and liquidity must be read via extsload (see V4Client.GetLiquidity).
+type LiquidityReader interface {
+	GetLiquidity(ctx context.Context, poolAddress common.Address) (*big.Int, error)
+}

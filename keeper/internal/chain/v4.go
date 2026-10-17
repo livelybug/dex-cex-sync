@@ -46,6 +46,16 @@ type V4Client struct {
 	tx          transactorConfig
 }
 
+// V4Client also implements the optional LiquidityReader capability.
+var _ LiquidityReader = (*V4Client)(nil)
+
+// V4PoolStateLiquiditySlotOffset is the word offset of Pool.State.liquidity
+// within a pool's storage region: the draft-era PoolManager layout is
+// {slot0, feeGrowthGlobal0X128, feeGrowthGlobal1X128, liquidity, ...} so
+// liquidity lives at base + 3. It is pinned by the contracts anvil-fork
+// E2E harness (issue #16).
+const V4PoolStateLiquiditySlotOffset uint = 3
+
 // NewV4Client creates a new Uniswap V4 client.
 // poolKeys maps pool IDs (addresses derived from keccak256(PoolKey)) to their PoolKey structs.
 // swapRouter is the V4SwapRouter contract address that implements unlock/settle/take.
@@ -156,22 +166,57 @@ func signExtend24Bit(val *big.Int) *big.Int {
 	return new(big.Int).Set(val)
 }
 
-// readSlot0ViaExtsload reads the slot0 storage word from V4 PoolManager.
-// It computes: poolId = keccak256(abi.encode(poolKey))
-// then: stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT))
-// then calls extsload(stateSlot) on the PoolManager contract.
+// GetLiquidity returns the pool's active in-range liquidity via the
+// LiquidityReader capability. The draft-era Sepolia PoolManager exposes no
+// getLiquidity(bytes32) view, so the liquidity word is read with extsload at
+// poolStateSlot + V4PoolStateLiquiditySlotOffset.
+func (c *V4Client) GetLiquidity(ctx context.Context, poolAddress common.Address) (*big.Int, error) {
+	poolKey, ok := c.poolKeys[poolAddress]
+	if !ok {
+		return nil, fmt.Errorf("V4 GetLiquidity: no pool key for %s", poolAddress.Hex())
+	}
+
+	word, err := c.readPoolStateSlot(ctx, poolKey, V4PoolStateLiquiditySlotOffset)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read liquidity slot for pool %s: %w", poolAddress.Hex(), err)
+	}
+
+	liquidity := liquidityFromStateWord(word)
+	log.Printf("V4 GetLiquidity: pool=%s liquidity=%s", poolAddress.Hex(), liquidity.String())
+	return liquidity, nil
+}
+
+// liquidityFromStateWord extracts the uint128 pool liquidity from a raw
+// 32-byte Pool.State storage word. Liquidity is a uint128 occupying the low
+// 128 bits of the word, so the value is masked to the low 128 bits — this
+// enforces the type width and keeps any stray upper bits from inflating it.
+func liquidityFromStateWord(word []byte) *big.Int {
+	mask128 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))
+	return new(big.Int).And(new(big.Int).SetBytes(word), mask128)
+}
+
+// readSlot0ViaExtsload reads the slot0 storage word from V4 PoolManager:
+// the word at offset 0 of the pool's state region.
 func (c *V4Client) readSlot0ViaExtsload(ctx context.Context, poolKey V4PoolKey) ([]byte, error) {
+	return c.readPoolStateSlot(ctx, poolKey, 0)
+}
+
+// readPoolStateSlot reads one 32-byte word of a V4 pool's Pool.State storage
+// region from the PoolManager via extsload, at poolStateSlot(poolId, offset).
+// It computes: poolId = keccak256(abi.encode(poolKey))
+// then: stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT)) + offset
+// then calls extsload(stateSlot) on the PoolManager contract.
+func (c *V4Client) readPoolStateSlot(ctx context.Context, poolKey V4PoolKey, offset uint) ([]byte, error) {
 	// Step 1: Compute poolId = keccak256(abi.encode(poolKey))
 	poolId := computePoolID(poolKey)
 	log.Printf("V4 extsload: poolId=%s (c0=%s c1=%s fee=%s ts=%s hooks=%s)",
 		poolId.Hex(), poolKey.Currency0.Hex(), poolKey.Currency1.Hex(),
 		poolKey.Fee.String(), poolKey.TickSpacing.String(), poolKey.Hooks.Hex())
 
-	// Step 2: Compute stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT))
+	// Step 2: Compute stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT)) + offset
 	// POOLS_SLOT = bytes32(uint256(6))
-	poolsSlot := common.BytesToHash(common.LeftPadBytes(big.NewInt(6).Bytes(), 32))
-	stateSlot := crypto.Keccak256Hash(append(poolId.Bytes(), poolsSlot.Bytes()...))
-	log.Printf("V4 extsload: poolsSlot=%s stateSlot=%s", poolsSlot.Hex(), stateSlot.Hex())
+	stateSlot := poolStateSlot(poolId, offset)
+	log.Printf("V4 extsload: poolsSlot=%s stateSlot=%s offset=%d", v4PoolsSlot.Hex(), stateSlot.Hex(), offset)
 
 	// Step 3: Call extsload(stateSlot) on PoolManager
 	extsloadABI := `[{"inputs":[{"internalType":"bytes32","name":"slot","type":"bytes32"}],"name":"extsload","outputs":[{"internalType":"bytes32","name":"","type":"bytes32"}],"stateMutability":"view","type":"function"}]`
@@ -201,6 +246,21 @@ func (c *V4Client) readSlot0ViaExtsload(ctx context.Context, poolKey V4PoolKey) 
 	}
 
 	return result[:32], nil
+}
+
+// v4PoolsSlot is the PoolManager storage slot of the pools mapping in the
+// deployed draft-era bytecode: bytes32(uint256(6)).
+var v4PoolsSlot = common.BytesToHash(common.LeftPadBytes(big.NewInt(6).Bytes(), 32))
+
+// poolStateSlot computes the storage slot of a pool state word:
+// keccak256(abi.encodePacked(poolId, POOLS_SLOT)) + offset, where offset 0
+// addresses slot0 and V4PoolStateLiquiditySlotOffset addresses liquidity.
+func poolStateSlot(poolId common.Hash, offset uint) common.Hash {
+	base := crypto.Keccak256Hash(append(poolId.Bytes(), v4PoolsSlot.Bytes()...))
+	if offset == 0 {
+		return base
+	}
+	return common.BigToHash(new(big.Int).Add(base.Big(), big.NewInt(int64(offset))))
 }
 
 // computePoolID computes the V4 pool ID as keccak256(abi.encode(poolKey)).
@@ -304,7 +364,13 @@ func (c *V4Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		return nil, fmt.Errorf("failed to parse V4SwapRouter ABI: %w", err)
 	}
 
-	amountSpecified := new(big.Int).Set(amountIn)
+	// The deployed draft-era Sepolia PoolManager treats a NEGATIVE
+	// amountSpecified as exact-INPUT and a POSITIVE one as exact-OUTPUT
+	// (fork-measured on the real bytecode; see
+	// contracts/scripts/e2e-fork-v4-swap.ts and issue #16). amountIn comes
+	// from quoteExactInputSingle, i.e. it is an exact-input quantity, so it
+	// is packed negated to execute an exact-input swap.
+	amountSpecified := new(big.Int).Neg(amountIn)
 
 	inputData, err := routerABI.Pack("executeSwap",
 		poolKey,
