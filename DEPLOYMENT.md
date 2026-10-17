@@ -171,6 +171,63 @@ The only deployment that involves nginx is `docker compose up` in [deploy/](depl
 
 ---
 
+## Script Reference
+
+```
+contracts/scripts/
+  deploy.ts                 → Step 3: token deployment
+  distribute-tokens.ts      → Step 4: fund keeper
+  deploy-pools.ts           → Step 5: V2/V3/V4 pool creation
+  export-config.ts          → Step 6: write contracts.json (chain addresses)
+  export-keeper-config.ts   → Step 6: write config.json (runtime settings)
+  deploy-v4-swap-router.ts → Step 7: V4SwapRouter deployment
+  burn-lp.ts                → Step 8: LP burn
+  check-balances.ts         → Step 9: verify token/LP balances
+  check-pool-state.ts       → Step 9: verify pool initialization
+```
+
+---
+
+## Troubleshooting
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `replacement transaction underpriced` | Stuck pending tx | Wait 1-2 min or send self-transfer |
+| `LOK` on V3 mint | Pool not initialized | Fixed in script — `pool.initialize()` called first |
+| V4 `execution reverted` | Called PoolManager directly from EOA | Use V4SwapRouter contract instead |
+| V4 swap `Insufficient allowance` | Tokens not approved to SwapRouter | Keeper auto-approves on startup (approve.go) |
+| Keeper crashes (ETH < 0.1) | Insufficient gas | Fund keeper from Sepolia faucet |
+| Keeper container crash-loops on Cloudflare | RPC 429 at startup (keeper `log.Fatalf`s, no retry) | Use an RPC endpoint without a tight per-second limit (e.g. publicnode); set the `SEPOLIA_RPC_URL`/`SEPOLIA_WS_URL` secrets accordingly |
+
+---
+
+## Deployed Addresses (Current)
+
+```
+Tokens:
+  BTC-Beta  0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B
+  USDT-Beta 0x921368666E8BeaD92fE8548C1F95004e3f1AF07e
+  ETH-Beta  0x6406e1F75E487bDb1bCE15AB5274DAA4c1f9Eb14
+
+V2:
+  BTCB/USDTB  0xF12Ff16672469b6F8bc8EAF6179f231B752eCAd4
+  ETHB/USDTB  0x55E172BCCf03ac78B8D658f31Be59F0177E0B299
+  ETHB/BTCB   0x560f84fEe784b27D6660D0A6424732dbC413CdEA
+
+V3:
+  BTCB/USDTB  0xe2F57390C759065159DA0fe8391C0c88964C8085
+  ETHB/USDTB  0x2D616A6409E9cb3345b0C97711A57c69c77b2247
+  ETHB/BTCB   0x3562a2cBdD65999fC3e112Dd67eEFb0e78ac213e
+
+V4:
+  PoolManager  0xE03A1074c86CFeDd5C142C4F04F1a1536e203543
+  Quoter        0x52f0A55671Be5e9F27b0eeB4de1D78898fdf5e0B
+  SwapRouter    0x8F32a565C39e60fa7A0cb4C78d54373b485f9511
+
+Keeper:
+  Address  0x338cC641Ef5c36B13A5425b25778E802b9cd51d3
+```
+
 ## 11. Deploy Keeper to Cloudflare Containers
 
 Always-awake hosted keeper at `https://dex-keeper.livelybug.workers.dev`. Requires the Workers Paid plan (Containers have no free tier), `npx wrangler login`, and a running Docker daemon (wrangler builds the keeper image locally).
@@ -253,59 +310,19 @@ Builds `ui/` with `VITE_KEEPER_API_URL` baked in, deploys via `npx wrangler depl
 
 ---
 
-## Script Reference
+## 13 Re-deploy to Cloudflare after Unscribe
 
+Short answer: **yes, everything comes back after resubscribing — but with one correction and one command distinction.**
+
+**The correction:** `deploy/cloudflare-keeper.sh` doesn't *deploy* anything — it only manages an already-deployed container (`status`/`stop`/`start`/`restart`). The command that recreates the deployment is `cd cloudflare && npx wrangler deploy` (DEPLOYMENT.md §11). After a months-long gap, that's the one you'd run first.
+
+So the full recovery runbook after resubscribing is:
+
+```bash
+colima start --vz-rosetta        # Docker daemon (wrangler builds the keeper image locally)
+cd cloudflare && npx wrangler deploy
+npx wrangler secret list         # confirm the 4 secrets; re-set any missing from deploy/.env
+./deploy/cloudflare-keeper.sh start   # or just curl the keeper-status URL
 ```
-contracts/scripts/
-  deploy.ts                 → Step 3: token deployment
-  distribute-tokens.ts      → Step 4: fund keeper
-  deploy-pools.ts           → Step 5: V2/V3/V4 pool creation
-  export-config.ts          → Step 6: write contracts.json (chain addresses)
-  export-keeper-config.ts   → Step 6: write config.json (runtime settings)
-  deploy-v4-swap-router.ts → Step 7: V4SwapRouter deployment
-  burn-lp.ts                → Step 8: LP burn
-  check-balances.ts         → Step 9: verify token/LP balances
-  check-pool-state.ts       → Step 9: verify pool initialization
-```
 
----
-
-## Troubleshooting
-
-| Error | Cause | Fix |
-|-------|-------|-----|
-| `replacement transaction underpriced` | Stuck pending tx | Wait 1-2 min or send self-transfer |
-| `LOK` on V3 mint | Pool not initialized | Fixed in script — `pool.initialize()` called first |
-| V4 `execution reverted` | Called PoolManager directly from EOA | Use V4SwapRouter contract instead |
-| V4 swap `Insufficient allowance` | Tokens not approved to SwapRouter | Keeper auto-approves on startup (approve.go) |
-| Keeper crashes (ETH < 0.1) | Insufficient gas | Fund keeper from Sepolia faucet |
-| Keeper container crash-loops on Cloudflare | RPC 429 at startup (keeper `log.Fatalf`s, no retry) | Use an RPC endpoint without a tight per-second limit (e.g. publicnode); set the `SEPOLIA_RPC_URL`/`SEPOLIA_WS_URL` secrets accordingly |
-
----
-
-## Deployed Addresses (Current)
-
-```
-Tokens:
-  BTC-Beta  0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B
-  USDT-Beta 0x921368666E8BeaD92fE8548C1F95004e3f1AF07e
-  ETH-Beta  0x6406e1F75E487bDb1bCE15AB5274DAA4c1f9Eb14
-
-V2:
-  BTCB/USDTB  0xF12Ff16672469b6F8bc8EAF6179f231B752eCAd4
-  ETHB/USDTB  0x55E172BCCf03ac78B8D658f31Be59F0177E0B299
-  ETHB/BTCB   0x560f84fEe784b27D6660D0A6424732dbC413CdEA
-
-V3:
-  BTCB/USDTB  0xe2F57390C759065159DA0fe8391C0c88964C8085
-  ETHB/USDTB  0x2D616A6409E9cb3345b0C97711A57c69c77b2247
-  ETHB/BTCB   0x3562a2cBdD65999fC3e112Dd67eEFb0e78ac213e
-
-V4:
-  PoolManager  0xE03A1074c86CFeDd5C142C4F04F1a1536e203543
-  Quoter        0x52f0A55671Be5e9F27b0eeB4de1D78898fdf5e0B
-  SwapRouter    0x8F32a565C39e60fa7A0cb4C78d54373b485f9511
-
-Keeper:
-  Address  0x338cC641Ef5c36B13A5425b25778E802b9cd51d3
-```
+Then `cloudflare-keeper.sh` works exactly as before. The only things truly lost are the SQLite price history (gone either way) and any minutes the plan was inactive.
