@@ -460,6 +460,10 @@ func (k *Keeper) checkStartup(ctx context.Context) error {
 		return fmt.Errorf("contract code check: %w", err)
 	}
 
+	if err := checkV4PoolsLiquidity(ctx, k.pools); err != nil {
+		return fmt.Errorf("v4 liquidity check: %w", err)
+	}
+
 	log.Printf("Startup check passed: ETH balance = %s wei", balance.String())
 	return nil
 }
@@ -491,6 +495,31 @@ func checkContractsHaveCode(ctx context.Context, caller codeCaller, cfg *config.
 		}
 		if len(code) == 0 {
 			return fmt.Errorf("%s %s has no contract code; check deploy/contracts.json", c.name, addr.Hex())
+		}
+	}
+	return nil
+}
+
+// checkV4PoolsLiquidity fails startup when any monitored V4 pool reports zero
+// or unreadable liquidity. V4 pools were once deployed price-only with no
+// liquidity and every quote/swap reverted NotEnoughLiquidity (issue #16), so
+// per user decision D3 the keeper refuses to run instead of skipping the pool.
+func checkV4PoolsLiquidity(ctx context.Context, pools []PoolEntry) error {
+	for _, pool := range pools {
+		if pool.Version != chain.VersionV4 {
+			continue
+		}
+		reader, ok := pool.Client.(chain.LiquidityReader)
+		if !ok {
+			return fmt.Errorf("v4 pool %s (%s) client does not implement chain.LiquidityReader; this is a programming error", pool.Address, pool.Pair)
+		}
+		liquidity, err := reader.GetLiquidity(ctx, common.HexToAddress(pool.Address))
+		if err != nil {
+			return fmt.Errorf("read liquidity for v4 pool %s (%s): %w", pool.Address, pool.Pair, err)
+		}
+		if liquidity == nil || liquidity.Sign() == 0 {
+			log.Printf("ERROR: v4 pool %s (%s) has zero liquidity; refusing to start (issue #16)", pool.Address, pool.Pair)
+			return fmt.Errorf("v4 pool %s (%s) has zero liquidity; seed it before running the keeper (issue #16)", pool.Address, pool.Pair)
 		}
 	}
 	return nil

@@ -10,6 +10,9 @@
     "distribute": "hardhat run scripts/distribute-tokens.ts --network sepolia",
     "export-config": "hardhat run scripts/export-config.ts --network sepolia",
     "export-keeper-config": "hardhat run scripts/export-keeper-config.ts --network sepolia",
+    "deploy-v4-liquidity-router": "hardhat run scripts/deploy-v4-liquidity-router.ts --network sepolia",
+    "seed-v4-liquidity": "hardhat run scripts/seed-v4-liquidity.ts --network sepolia",
+    "verify-v4-liquidity": "hardhat run scripts/verify-v4-liquidity.ts --network sepolia",
     "burn-lp": "hardhat run scripts/burn-lp.ts --network sepolia",
     "verify": "hardhat run scripts/check-balances.ts --network sepolia && hardhat run scripts/check-pool-state.ts --network sepolia"
   },

@@ -59,6 +59,13 @@ func dial(url string) (*ethclient.Client, error) {
 
 const chunkSize = 10_000
 
+// liquidityWordOffset is the word offset of Pool.State.liquidity within a
+// pool's storage region: the draft-era layout is
+// {slot0, feeGrowth0, feeGrowth1, liquidity} (mirrors internal/chain/v4.go
+// V4PoolStateLiquiditySlotOffset; pinned by the contracts anvil-fork E2E
+// harness, issue #16).
+const liquidityWordOffset = 3
+
 const extsloadABI = `[{"inputs":[{"internalType":"bytes32","name":"slot","type":"bytes32"}],"name":"extsload","outputs":[{"internalType":"bytes32","name":"","type":"bytes32"}],"stateMutability":"view","type":"function"}]`
 
 const quoterABI = `[
@@ -374,7 +381,12 @@ func main() {
 		poolsSlot := common.BytesToHash(common.LeftPadBytes(big.NewInt(6).Bytes(), 32))
 		stateSlot := crypto.Keccak256Hash(append(pid.Bytes(), poolsSlot.Bytes()...))
 		slot0 := extsloadWord(ctx, rpc, extsloadParsed, pm, stateSlot)
-		liquidity := extsloadWord(ctx, rpc, extsloadParsed, pm, common.Hash(new(big.Int).Add(new(big.Int).SetBytes(stateSlot.Bytes()), big.NewInt(1)).Bytes()))
+		// Liquidity lives at stateSlot + 3: the draft-era Pool.State layout is
+		// {slot0, feeGrowth0, feeGrowth1, liquidity}. (The old +1 read here
+		// reported feeGrowth, not liquidity.) Mirrors
+		// internal/chain/v4.go V4PoolStateLiquiditySlotOffset, pinned by the
+		// contracts anvil-fork E2E harness (issue #16).
+		liquidity := extsloadWord(ctx, rpc, extsloadParsed, pm, common.Hash(new(big.Int).Add(new(big.Int).SetBytes(stateSlot.Bytes()), big.NewInt(liquidityWordOffset)).Bytes()))
 		curTick := int64(0)
 		if len(slot0) >= 32 {
 			// slot0 is ONE 32-byte word: sqrtPriceX96 in bits [0:160], tick in
