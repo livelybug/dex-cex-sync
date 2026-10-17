@@ -1,9 +1,13 @@
 # Bug: Keeper WARN burst — v4 quote reverts + "context canceled" (2026-10-16 10:11)
 
 - **Date observed**: 2026-10-16 10:11:42–10:11:50 (local keeper, Sepolia)
-- **Status**: Diagnosed 2026-10-16 — root cause found, **no code fix applied** (owner
-  asked for diagnosis only). Two independent causes, neither introduced by the
-  suspected commit range.
+- **Status**: **FIXED 2026-10-17** (issue #16) — all three V4 pools seeded
+  full-range (first seeding tx block 11933765); quoter green both directions
+  on every pool. Keeper gained a startup guard that refuses to run while any
+  monitored V4 pool has zero liquidity. Fix details: DEPLOYMENT.md §12,
+  commits `0d6e7a1`/`51cac73`, scripts `contracts/scripts/seed-v4-liquidity.ts`
+  and `verify-v4-liquidity.ts`. The diagnosis below is the historical record.
+- Two independent causes, neither introduced by the suspected commit range.
 - **Related**: [issue #16](https://github.com/livelybug/dex-cex-sync/issues/16)
   (v4 zero liquidity — the actual defect), [#15](https://github.com/livelybug/dex-cex-sync/issues/15)
   / commit `535cbe7` (made this failure loud), `docs/bugs/keeper-corrections-not-firing.md`

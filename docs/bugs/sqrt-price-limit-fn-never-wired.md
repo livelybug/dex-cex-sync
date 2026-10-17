@@ -234,3 +234,14 @@ go run ./debug/repro-v4-liquidity -quick -scanliq
 # 本 bug 的静态证据
 grep -rn "CalculateSqrtPriceLimitX96" --include='*.go' internal
 ```
+
+## 6. 更新（2026-10-17）：#16 已落地，v4 侧实证解锁 + 新事实
+
+- 三池流动性已播种（区块 11933765 起），quoter 双向绿——§4.3 的"v4 侧接线无法实网
+  验证"已解锁；实施本设计时可用 `contracts/scripts/e2e-fork-v4-swap.ts` 做 fork 实证。
+- **新事实（fork 实测，影响本设计）**：该草案版字节码 `swap()` 的 **负
+  amountSpecified = exact-input，正 = exact-output**（与现行 v4 相反）。keeper
+  `v4.go` ExecuteSwap 已改为 `Neg(amountIn)`；未来 `ExecuteSwapWithLimit` 接线必须
+  沿用该符号约定（limit 判断不受影响，amountSpecified 符号会）。
+- settle 需 `sync(currency)` + 转账进 PoolManager（`0x5212cba1`），V4SwapRouter 已
+  修复并重新部署（见 DEPLOYMENT.md §12）；`state.liquidity` 在 extsload 基槽 +3。
