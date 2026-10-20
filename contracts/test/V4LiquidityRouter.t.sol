@@ -3,20 +3,13 @@ pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {V4LiquidityRouter, IV4PoolManager} from "../contracts/V4LiquidityRouter.sol";
+import {MockERC20, FalseReturnERC20, MockPoolManagerBase} from "./mocks/V4Mocks.sol";
 
-/// @notice The callback interface the router must implement, as the real PoolManager sees it.
-interface IUnlockCallback {
-    function unlockCallback(bytes calldata data) external returns (bytes memory);
-}
-
-/// @notice Minimal PoolManager mock: unlock calls the router back, modifyLiquidity
-/// records its arguments and returns a BalanceDelta packed from configured owed amounts.
-contract MockPoolManager {
+/// @notice Minimal PoolManager mock: modifyLiquidity records its arguments and
+/// returns a BalanceDelta packed from configured owed amounts.
+contract MockPoolManager is MockPoolManagerBase {
     IV4PoolManager.PoolKey public lastKey;
     IV4PoolManager.ModifyLiquidityParams public lastParams;
-    bytes public lastHookData;
-    uint256 public settleCount;
-    mapping(address => uint256) public syncCount;
 
     int128 public owed0;
     int128 public owed1;
@@ -24,15 +17,6 @@ contract MockPoolManager {
     function setOwed(int128 _owed0, int128 _owed1) external {
         owed0 = _owed0;
         owed1 = _owed1;
-    }
-
-    /// @dev Pack two signed amounts into a BalanceDelta-style int256.
-    function pack(int128 amount0, int128 amount1) public pure returns (int256) {
-        return int256((uint256(uint128(amount0)) << 128) | uint128(amount1));
-    }
-
-    function unlock(bytes calldata data) external returns (bytes memory) {
-        return IUnlockCallback(msg.sender).unlockCallback(data);
     }
 
     function modifyLiquidity(
@@ -46,67 +30,7 @@ contract MockPoolManager {
         delta = pack(owed0, owed1);
     }
 
-    function sync(address currency) external {
-        syncCount[currency]++;
-    }
-
-    function settle() external payable returns (uint256 paid) {
-        settleCount++;
-        paid = msg.value;
-    }
-
     function take(address, address, uint256) external pure {}
-}
-
-/// @notice Minimal ERC20 used to observe the router's pulls from the owner.
-contract MockERC20 {
-    mapping(address => uint256) public balanceOf;
-    mapping(address => mapping(address => uint256)) public allowance;
-
-    function mint(address to, uint256 amount) external {
-        balanceOf[to] += amount;
-    }
-
-    function transfer(address to, uint256 amount) external returns (bool) {
-        balanceOf[msg.sender] -= amount;
-        balanceOf[to] += amount;
-        return true;
-    }
-
-    function approve(address spender, uint256 amount) external returns (bool) {
-        allowance[msg.sender][spender] = amount;
-        return true;
-    }
-
-    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
-        allowance[from][msg.sender] -= amount;
-        balanceOf[from] -= amount;
-        balanceOf[to] += amount;
-        return true;
-    }
-}
-
-/// @notice ERC20 that signals failure by returning false instead of reverting.
-contract FalseReturnERC20 {
-    mapping(address => uint256) public balanceOf;
-    mapping(address => mapping(address => uint256)) public allowance;
-
-    function mint(address to, uint256 amount) external {
-        balanceOf[to] += amount;
-    }
-
-    function approve(address spender, uint256 amount) external returns (bool) {
-        allowance[msg.sender][spender] = amount;
-        return true;
-    }
-
-    function transfer(address, uint256) external pure returns (bool) {
-        return false;
-    }
-
-    function transferFrom(address, address, uint256) external pure returns (bool) {
-        return false;
-    }
 }
 
 contract V4LiquidityRouterTest is Test {
