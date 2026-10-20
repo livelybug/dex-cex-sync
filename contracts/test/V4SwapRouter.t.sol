@@ -285,4 +285,17 @@ contract V4SwapRouterTest is Test {
         vm.expectRevert(bytes("token transfer failed"));
         router.recoverTokens(address(badToken), 1e18);
     }
+
+    function testRecoverTokensHappyPath() public {
+        token0.mint(address(router), 1e18);
+        router.recoverTokens(address(token0), 1e18);
+        assertEq(token0.balanceOf(address(router)), 0);
+        assertEq(token0.balanceOf(owner), 1_000_000e18 + 1e18);
+    }
+
+    function testRecoverTokensFailsForNonOwner() public {
+        vm.prank(alice);
+        vm.expectRevert("only owner");
+        router.recoverTokens(address(token0), 1e18);
+    }
 }

@@ -245,4 +245,45 @@ contract V4LiquidityRouterTest is Test {
         vm.expectRevert(bytes("token transfer failed"));
         router.recoverTokens(address(badToken), 1e18);
     }
+
+    function testRecoverTokensHappyPath() public {
+        token0.mint(address(router), 1e18);
+        router.recoverTokens(address(token0), 1e18);
+        assertEq(token0.balanceOf(address(router)), 0);
+        assertEq(token0.balanceOf(owner), 1_000_000e18 + 1e18);
+    }
+
+    function testRecoverTokensFailsForNonOwner() public {
+        vm.prank(alice);
+        vm.expectRevert("only owner");
+        router.recoverTokens(address(token0), 1e18);
+    }
+
+    function testTransferOwnership() public {
+        // alice cannot grab ownership
+        vm.prank(alice);
+        vm.expectRevert("only owner");
+        router.transferOwnership(alice);
+
+        // the owner hands ownership over...
+        router.transferOwnership(alice);
+        assertEq(router.owner(), alice);
+
+        // ...and immediately loses access to the owner-only recoverTokens
+        vm.expectRevert("only owner");
+        router.recoverTokens(address(token0), 1e18);
+    }
+
+    function testRecoverTokensETH() public {
+        vm.deal(address(router), 1 ether);
+        // The test contract has no receive(), so recovering ETH to owner == address(this) fails
+        vm.expectRevert("ETH transfer failed");
+        router.recoverTokens(address(0), 1 ether);
+
+        // alice is codeless and accepts the ETH once she owns the router
+        router.transferOwnership(alice);
+        vm.prank(alice);
+        router.recoverTokens(address(0), 1 ether);
+        assertEq(alice.balance, 1 ether);
+    }
 }
