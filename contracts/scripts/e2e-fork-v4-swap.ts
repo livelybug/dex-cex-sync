@@ -135,7 +135,7 @@ async function main() {
     console.log(`Impersonated token owner ${TOKEN_OWNER} (funded with 10 ETH)`);
 
     // -----------------------------------------------------------------------
-    // Seed ONLY the btcUsdt pool via the (already fixed) V4LiquidityRouter
+    // Seed ONLY the btcUsdt pool, deploying a fresh local V4LiquidityRouter (the fork's PoolManager is real; the routers under test are local builds — the deployed instances are not exercised here)
     // -----------------------------------------------------------------------
     console.log("\n=== Seeding btcUsdt with V4LiquidityRouter ===");
     const liqArtifact = await artifacts.readArtifact("V4LiquidityRouter");
