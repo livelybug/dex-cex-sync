@@ -150,7 +150,8 @@ contract V4LiquidityRouter {
             poolManager.settle{value: amount}();
         } else {
             poolManager.sync(currency);
-            IERC20(currency).transferFrom(owner, address(poolManager), amount);
+            bool ok = IERC20(currency).transferFrom(owner, address(poolManager), amount);
+            require(ok, "transferFrom failed");
             poolManager.settle();
         }
     }
@@ -162,7 +163,8 @@ contract V4LiquidityRouter {
             (bool sent,) = owner.call{value: amount}("");
             require(sent, "ETH transfer failed");
         } else {
-            IERC20(token).transfer(owner, amount);
+            bool ok = IERC20(token).transfer(owner, amount);
+            require(ok, "token transfer failed");
         }
     }
 

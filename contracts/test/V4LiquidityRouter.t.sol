@@ -86,6 +86,29 @@ contract MockERC20 {
     }
 }
 
+/// @notice ERC20 that signals failure by returning false instead of reverting.
+contract FalseReturnERC20 {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transfer(address, uint256) external pure returns (bool) {
+        return false;
+    }
+
+    function transferFrom(address, address, uint256) external pure returns (bool) {
+        return false;
+    }
+}
+
 contract V4LiquidityRouterTest is Test {
     V4LiquidityRouter public router;
     MockPoolManager public poolManager;
@@ -187,5 +210,12 @@ contract V4LiquidityRouterTest is Test {
     function testAddLiquidityZeroLiquidity() public {
         vm.expectRevert("zero liquidity");
         router.addLiquidity(key, -887220, 887220, 0, 1.5e18, 2.5e18);
+    }
+
+    function testRecoverTokensRevertsWhenTransferReturnsFalse() public {
+        FalseReturnERC20 badToken = new FalseReturnERC20();
+        badToken.mint(address(router), 1e18);
+        vm.expectRevert(bytes("token transfer failed"));
+        router.recoverTokens(address(badToken), 1e18);
     }
 }

@@ -94,6 +94,29 @@ contract MockERC20 {
     }
 }
 
+/// @notice ERC20 that signals failure by returning false instead of reverting.
+contract FalseReturnERC20 {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transfer(address, uint256) external pure returns (bool) {
+        return false;
+    }
+
+    function transferFrom(address, address, uint256) external pure returns (bool) {
+        return false;
+    }
+}
+
 contract V4SwapRouterTest is Test {
     V4SwapRouter public router;
     MockPoolManager public poolManager;
@@ -236,5 +259,30 @@ contract V4SwapRouterTest is Test {
         vm.prank(alice);
         vm.expectRevert("not poolManager");
         router.unlockCallback("");
+    }
+
+    function testExecuteSwapRevertsWhenTransferFromReturnsFalse() public {
+        FalseReturnERC20 badToken = new FalseReturnERC20();
+        badToken.mint(owner, 1_000_000e18);
+        badToken.approve(address(router), type(uint256).max);
+        IV4PoolManager.PoolKey memory badKey = IV4PoolManager.PoolKey({
+            currency0: address(badToken),
+            currency1: address(token1),
+            fee: 3000,
+            tickSpacing: 60,
+            hooks: address(0)
+        });
+
+        // owe currency0: the router settles it with transferFrom, which returns false
+        poolManager.setDelta(-1e18, 2e18);
+        vm.expectRevert(bytes("transferFrom failed"));
+        router.executeSwap(badKey, true, 1e18, MIN_SQRT_LIMIT, 0);
+    }
+
+    function testRecoverTokensRevertsWhenTransferReturnsFalse() public {
+        FalseReturnERC20 badToken = new FalseReturnERC20();
+        badToken.mint(address(router), 1e18);
+        vm.expectRevert(bytes("token transfer failed"));
+        router.recoverTokens(address(badToken), 1e18);
     }
 }
