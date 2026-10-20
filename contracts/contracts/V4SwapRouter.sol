@@ -43,6 +43,8 @@ contract V4SwapRouter {
     int256 private constant INT128_MASK = 0xffffffffffffffffffffffffffffffff;
 
     /// @notice Emitted after a successful swap.
+    /// @notice The delta field is the packed draft-era BalanceDelta: upper 128 bits = amount0,
+    /// lower 128 bits = amount1, each a signed int128 (negative = owed by the owner, positive = received).
     event SwapExecuted(
         address indexed currency0,
         address indexed currency1,
@@ -72,6 +74,8 @@ contract V4SwapRouter {
     /// @param amountSpecified Swap amount: NEGATIVE = exact-input (amount to spend), POSITIVE = exact-output (amount to receive) — inverted vs upstream V4; matches the draft-era Sepolia PoolManager
     /// @param sqrtPriceLimitX96 The price limit for the swap
     /// @param amountOutMinimum Minimum output amount (slippage protection). 0 = no protection.
+    /// @return delta Packed draft-era BalanceDelta: upper 128 bits = amount0, lower 128 bits = amount1,
+    /// each a signed int128 (negative = owed by the owner, positive = received)
     function executeSwap(
         IV4PoolManager.PoolKey calldata key,
         bool zeroForOne,

@@ -44,6 +44,8 @@ contract V4LiquidityRouter {
     int256 private constant INT128_MASK = 0xffffffffffffffffffffffffffffffff;
 
     /// @notice Emitted after a successful liquidity add.
+    /// @notice The delta field is the packed draft-era BalanceDelta: upper 128 bits = amount0,
+    /// lower 128 bits = amount1, each a signed int128 (negative = owed by the owner).
     event LiquidityAdded(
         address indexed currency0,
         address indexed currency1,
@@ -73,6 +75,8 @@ contract V4LiquidityRouter {
     /// @param liquidity Liquidity amount to add (must be > 0)
     /// @param amount0Max Maximum currency0 the owner will pay (slippage protection)
     /// @param amount1Max Maximum currency1 the owner will pay (slippage protection)
+    /// @return delta Packed draft-era BalanceDelta: upper 128 bits = amount0, lower 128 bits = amount1,
+    /// each a signed int128 (negative = owed by the owner)
     function addLiquidity(
         IV4PoolManager.PoolKey calldata key,
         int24 tickLower,
