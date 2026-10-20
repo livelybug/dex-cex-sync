@@ -1,9 +1,12 @@
 import { ethers } from "ethers";
 import { artifacts } from "hardhat";
-import type { ChildProcess } from "child_process";
-import { spawn } from "child_process";
-import net from "net";
-import type { Contract } from "ethers";
+import {
+  fullRangeLiquidity,
+  readLiquidity,
+  readSlot0,
+  startAnvilFork,
+  stopAnvil,
+} from "./v4-fork-harness";
 
 // End-to-end fork harness (no real key, no broadcast to Sepolia):
 // spawns a local anvil fork of Sepolia, seeds ONLY the btcUsdt pool, and proves
@@ -16,7 +19,6 @@ import type { Contract } from "ethers";
 // ---------------------------------------------------------------------------
 // Fixed addresses / constants
 // ---------------------------------------------------------------------------
-const PUBLIC_RPC = "https://ethereum-sepolia-rpc.publicnode.com";
 const V4_POOL_MANAGER = "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543";
 // EOA holding all Beta tokens — impersonated on the fork
 const TOKEN_OWNER = "0x338cC641Ef5c36B13A5425b25778E802b9cd51d3";
@@ -24,9 +26,6 @@ const TOKEN_OWNER = "0x338cC641Ef5c36B13A5425b25778E802b9cd51d3";
 const OLD_V4_SWAP_ROUTER = "0x8F32a565C39e60fa7A0cb4C78d54373b485f9511";
 const TEN_ETH = "0x8ac7230489e80000";
 
-const MIN_SQRT_RATIO = 4295128739n;
-const MAX_SQRT_RATIO = 1461446703485210103287273052203988822378723970342n;
-const Q96 = 1n << 96n;
 const TICK_LOWER = -887220; // full range for tick spacing 60
 const TICK_UPPER = 887220;
 // Draft-era Pool.State layout: {slot0, feeGrowth0, feeGrowth1, liquidity}
@@ -71,10 +70,6 @@ const ERC20_ABI = [
   "function balanceOf(address account) external view returns (uint256)",
 ];
 
-// ---------------------------------------------------------------------------
-// Pool state via extsload (draft-era PoolManager has no getters)
-// base = keccak256(poolId . bytes32(uint256(6)))
-// ---------------------------------------------------------------------------
 function derivePoolId(): string {
   return ethers.keccak256(
     ethers.AbiCoder.defaultAbiCoder().encode(
@@ -82,38 +77,6 @@ function derivePoolId(): string {
       [POOL_KEY[0], POOL_KEY[1], POOL_KEY[2], POOL_KEY[3], POOL_KEY[4]]
     )
   );
-}
-
-function poolStateBase(poolId: string): bigint {
-  return BigInt(
-    ethers.solidityPackedKeccak256(["bytes32", "bytes32"], [poolId, "0x" + "6".padStart(64, "0")])
-  );
-}
-
-function slotAt(base: bigint, offset: number): string {
-  return "0x" + (base + BigInt(offset)).toString(16).padStart(64, "0");
-}
-
-async function readSlot0(pm: Contract, poolId: string): Promise<bigint> {
-  const word = BigInt(await pm.extsload(slotAt(poolStateBase(poolId), 0)));
-  return word & ((1n << 160n) - 1n); // sqrtPriceX96 lives in bits [0:160)
-}
-
-async function readLiquidity(pm: Contract, poolId: string): Promise<bigint> {
-  const word = BigInt(await pm.extsload(slotAt(poolStateBase(poolId), LIQUIDITY_SLOT_OFFSET)));
-  return word & ((1n << 128n) - 1n); // uint128 liquidity lives in bits [0:128)
-}
-
-// ---------------------------------------------------------------------------
-// Full-range liquidity math (all BigInt, no floats) — same as seed script
-// ---------------------------------------------------------------------------
-function fullRangeLiquidity(sqrtP: bigint, a0: bigint, a1: bigint): bigint {
-  if (sqrtP <= MIN_SQRT_RATIO || sqrtP >= MAX_SQRT_RATIO) {
-    throw new Error(`sqrtPriceX96 out of range: ${sqrtP}`);
-  }
-  const L0 = (a0 * sqrtP * MAX_SQRT_RATIO) / (Q96 * (MAX_SQRT_RATIO - sqrtP));
-  const L1 = (a1 * Q96) / (sqrtP - MIN_SQRT_RATIO);
-  return L0 < L1 ? L0 : L1;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,129 +88,6 @@ function unpackDelta(delta: bigint): [bigint, bigint] {
   const raw1 = delta & ((1n << 128n) - 1n);
   const amount1 = raw1 >= 1n << 127n ? raw1 - (1n << 128n) : raw1;
   return [amount0, amount1];
-}
-
-// ---------------------------------------------------------------------------
-// anvil fork process management
-// ---------------------------------------------------------------------------
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address() as net.AddressInfo;
-      const port = addr.port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitRpc(url: string, timeoutMs: number, isDead: () => boolean): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (isDead()) throw new Error("anvil exited before its RPC answered");
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
-      });
-      if (res.ok) {
-        await res.json();
-        return;
-      }
-    } catch {
-      // not up yet
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`anvil RPC at ${url} did not answer within ${timeoutMs}ms`);
-}
-
-async function stopAnvil(anvil: ChildProcess, anvilExited: () => boolean): Promise<void> {
-  if (anvilExited()) {
-    console.log("anvil already stopped");
-    return;
-  }
-  anvil.kill("SIGTERM");
-  await new Promise<void>((resolve) => {
-    const killTimer = setTimeout(() => {
-      try {
-        anvil.kill("SIGKILL");
-      } catch {
-        // already gone
-      }
-      resolve();
-    }, 5000);
-    anvil.on("exit", () => {
-      clearTimeout(killTimer);
-      resolve();
-    });
-  });
-  console.log("anvil stopped");
-}
-
-interface AnvilFork {
-  proc: ChildProcess;
-  rpcUrl: string;
-  isDead: () => boolean;
-  output: () => string;
-}
-
-async function startAnvilFork(): Promise<AnvilFork> {
-  // SEPOLIA_RPC_URL first (matches live-run configuration); the public RPC is
-  // the fallback when the env RPC refuses the fork (e.g. HTTP 429 rate limit)
-  const candidates =
-    process.env.SEPOLIA_RPC_URL && process.env.SEPOLIA_RPC_URL !== PUBLIC_RPC
-      ? [process.env.SEPOLIA_RPC_URL, PUBLIC_RPC]
-      : [PUBLIC_RPC];
-
-  // Log the host only — the env RPC URL can carry an API key
-  const hostOf = (url: string) => {
-    try {
-      return new URL(url).host;
-    } catch {
-      return url;
-    }
-  };
-
-  let lastFailure = "";
-  for (const forkUrl of candidates) {
-    const port = await freePort();
-    const rpcUrl = `http://127.0.0.1:${port}`;
-    console.log(`Forking ${hostOf(forkUrl)} with anvil on port ${port}...`);
-
-    let output = "";
-    let dead = false;
-    const track = (d: Buffer) => {
-      output += d.toString();
-      if (output.length > 4000) output = output.slice(-4000);
-    };
-    const proc = spawn("anvil", ["--fork-url", forkUrl, "--port", String(port), "--quiet"], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    proc.stdout?.on("data", track);
-    proc.stderr?.on("data", track);
-    proc.on("exit", () => {
-      dead = true;
-    });
-    proc.on("error", (err) => {
-      dead = true;
-      output += `\nspawn error: ${err.message}`;
-    });
-
-    const fork: AnvilFork = { proc, rpcUrl, isDead: () => dead, output: () => output };
-    try {
-      await waitRpc(rpcUrl, 120_000, fork.isDead);
-      return fork;
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.log(`anvil fork from ${hostOf(forkUrl)} failed (${msg}); output tail:\n${output.trim()}`);
-      await stopAnvil(proc, () => dead);
-      lastFailure = `${hostOf(forkUrl)}: ${msg}`;
-    }
-  }
-  throw new Error(`could not start an anvil fork from any RPC (last failure: ${lastFailure})`);
 }
 
 // ---------------------------------------------------------------------------
