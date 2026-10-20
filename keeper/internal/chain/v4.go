@@ -93,7 +93,7 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		poolAddress.Hex(), poolKey.Currency0.Hex(), poolKey.Currency1.Hex(),
 		poolKey.Fee.Int64(), poolKey.TickSpacing.Int64(), poolKey.Hooks.Hex())
 
-	slot0Data, err := c.readSlot0ViaExtsload(ctx, poolKey)
+	slot0Data, err := c.readPoolStateSlot(ctx, poolKey, 0)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read slot0 for pool %s: %w", poolAddress.Hex(), err)
 	}
@@ -193,12 +193,6 @@ func (c *V4Client) GetLiquidity(ctx context.Context, poolIDAddress common.Addres
 func liquidityFromStateWord(word []byte) *big.Int {
 	mask128 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))
 	return new(big.Int).And(new(big.Int).SetBytes(word), mask128)
-}
-
-// readSlot0ViaExtsload reads the slot0 storage word from V4 PoolManager:
-// the word at offset 0 of the pool's state region.
-func (c *V4Client) readSlot0ViaExtsload(ctx context.Context, poolKey V4PoolKey) ([]byte, error) {
-	return c.readPoolStateSlot(ctx, poolKey, 0)
 }
 
 // readPoolStateSlot reads one 32-byte word of a V4 pool's Pool.State storage
