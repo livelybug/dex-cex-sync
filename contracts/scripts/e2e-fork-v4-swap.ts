@@ -7,6 +7,7 @@ import {
   startAnvilFork,
   stopAnvil,
 } from "./v4-fork-harness";
+import { derivePoolId } from "./v4-pools";
 
 // End-to-end fork harness (no real key, no broadcast to Sepolia):
 // spawns a local anvil fork of Sepolia, seeds ONLY the btcUsdt pool, and proves
@@ -70,15 +71,6 @@ const ERC20_ABI = [
   "function balanceOf(address account) external view returns (uint256)",
 ];
 
-function derivePoolId(): string {
-  return ethers.keccak256(
-    ethers.AbiCoder.defaultAbiCoder().encode(
-      ["address", "address", "uint24", "int24", "address"],
-      [POOL_KEY[0], POOL_KEY[1], POOL_KEY[2], POOL_KEY[3], POOL_KEY[4]]
-    )
-  );
-}
-
 // ---------------------------------------------------------------------------
 // BalanceDelta decode: upper 128 bits = amount0, lower 128 bits = amount1,
 // each signed (negative = owed to the pool, positive = received from it)
@@ -119,7 +111,13 @@ async function main() {
   try {
     const provider = new ethers.JsonRpcProvider(rpcUrl);
     const pm = new ethers.Contract(V4_POOL_MANAGER, PM_ABI, provider);
-    const poolId = derivePoolId();
+    const poolId = derivePoolId({
+      currency0: POOL_KEY[0],
+      currency1: POOL_KEY[1],
+      fee: POOL_KEY[2],
+      tickSpacing: POOL_KEY[3],
+      hooks: POOL_KEY[4],
+    });
     console.log(`btcUsdt poolId: ${poolId}`);
 
     // Impersonate the token owner and fund it with gas ETH
