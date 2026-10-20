@@ -1,6 +1,6 @@
 package chain
 
-// Regression guard for issue #16 (contract row C16): the deployed draft-era
+// Regression guard for issue #16: the deployed draft-era
 // Sepolia PoolManager 0xE03A1074c86CFeDd5C142C4F04F1a1536e203543 treats a
 // NEGATIVE amountSpecified as exact-INPUT and a POSITIVE one as exact-OUTPUT
 // (fork-measured on the real bytecode by

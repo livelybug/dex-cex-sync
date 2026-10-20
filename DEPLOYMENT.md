@@ -267,7 +267,7 @@ script sent to the V4LiquidityRouter, 476,148 gas): **16,751,093 gas total,
 - Restart the keeper to pick up the new `v4SwapRouter` — chain addresses are
   loaded from `deploy/contracts.json` at startup.
 - Keeper startup now **refuses to run** (fatal) if any monitored V4 pool has
-  zero liquidity, instead of skip-and-warn (issue #16, user decision D3).
+  zero liquidity, instead of skip-and-warn (issue #16).
 - `contracts/pools.json` v4 entries were migrated from legacy poolId strings
   to the object shape (`currency0`/`currency1`/`fee`/`tick_spacing`/`hooks`,
   same as `deploy/contracts.json`); the derived poolIds are unchanged.

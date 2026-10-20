@@ -510,7 +510,7 @@ func checkContractsHaveCode(ctx context.Context, caller codeCaller, cfg *config.
 // checkV4PoolsLiquidity fails startup when any monitored V4 pool reports zero
 // or unreadable liquidity. V4 pools were once deployed price-only with no
 // liquidity and every quote/swap reverted NotEnoughLiquidity (issue #16), so
-// per user decision D3 the keeper refuses to run instead of skipping the pool.
+// the keeper refuses to run instead of skipping the pool.
 func checkV4PoolsLiquidity(ctx context.Context, pools []PoolEntry) error {
 	for _, pool := range pools {
 		if pool.Version != chain.VersionV4 {

@@ -9,7 +9,7 @@ const V4_POOL_MANAGER = "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543";
 
 const ROUTER_ABI = ["function owner() external view returns (address)"];
 
-// deploy/contracts.json at the repo root (owned by leaf 1.3.1 — this script only reads it)
+// deploy/contracts.json at the repo root (this script only reads it)
 function loadRecordedRouter(): string | undefined {
   const contractsPath = join(__dirname, "..", "..", "deploy", "contracts.json");
   if (!existsSync(contractsPath)) return undefined;
