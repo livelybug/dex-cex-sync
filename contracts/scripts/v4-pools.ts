@@ -86,6 +86,10 @@ export function loadPools(): PoolEntry[] {
         tickSpacing: Number(e.tick_spacing ?? e.tickSpacing),
         hooks: e.hooks ? String(e.hooks) : ethers.ZeroAddress,
       };
+      // The poolId hashes the whole key, so a swapped pair silently targets a
+      // nonexistent pool — reject misordered (or equal) currencies up front
+      if (key.currency0.toLowerCase() >= key.currency1.toLowerCase())
+        throw new Error(`pools.json v4.${name}: currency0 must sort before currency1 (got ${key.currency0} / ${key.currency1})`);
     } else if (typeof raw === "string") {
       // Legacy shape: raw is the poolId — reconstruct the key from the fixed
       // pair config and verify the derivation matches the stored poolId
