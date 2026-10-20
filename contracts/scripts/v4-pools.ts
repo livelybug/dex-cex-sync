@@ -128,6 +128,8 @@ export async function checkPool(pm: Contract, quoter: Contract, pool: PoolEntry)
     console.log(`  liquidity=0 FAIL (pool not seeded)`);
   }
 
+  // 1000-raw-unit probes round to 0 in the reverse direction of pools whose raw price ratio is far from 1
+  const probeAmount = 1000n * 10n ** 18n;
   for (const zeroForOne of [true, false]) {
     try {
       const [amountOut] = await quoter.quoteExactInputSingle.staticCall({
@@ -139,11 +141,11 @@ export async function checkPool(pm: Contract, quoter: Contract, pool: PoolEntry)
           hooks: pool.key.hooks,
         },
         zeroForOne,
-        exactAmount: 1000n,
+        exactAmount: probeAmount,
         hookData: "0x",
       });
-      if (!(amountOut >= 0n)) {
-        failures.push(`quote zeroForOne=${zeroForOne}: negative amountOut`);
+      if (amountOut <= 0n) {
+        failures.push(`quote zeroForOne=${zeroForOne}: non-positive amountOut`);
         console.log(`  quote zeroForOne=${zeroForOne}: FAIL (amountOut=${amountOut})`);
       } else {
         console.log(`  quote zeroForOne=${zeroForOne}: amountOut=${amountOut} OK`);
