@@ -15,7 +15,11 @@ import { derivePoolId } from "./v4-pools";
 // reverts with CurrencyNotSettled (0x5212cba1) while the FIXED router's
 // executeSwap succeeds. A second swap with NEGATIVE amountSpecified then
 // measures the draft-era sign convention (exact-input vs exact-output) —
-// the outcome is labeled empirically, never assumed.
+// the outcome is labeled empirically, never assumed. A green run prints
+// FORK-V4-SWAP-PASSED (exit 0); if the probe never observed an outcome
+// (infra failure, not an on-chain revert) it prints
+// FORK-V4-SWAP-PASSED-WITHOUT-CONVENTION and exits 1 — the plain marker is a
+// prefix of the failure marker, so grep for the full line.
 
 // ---------------------------------------------------------------------------
 // Fixed addresses / constants
@@ -289,6 +293,9 @@ async function main() {
     const btcBeforeNeg = BigInt(await btcb.balanceOf(TOKEN_OWNER));
     let negDelta: bigint | null = null;
     let convention: string;
+    // false = the probe never observed an outcome (infra failure) — must not
+    // pass silently; any labeled outcome, including a revert, keeps it true.
+    let probeObserved = false;
     try {
       const negTx = await swapRouter.executeSwap(
         [POOL_KEY[0], POOL_KEY[1], POOL_KEY[2], POOL_KEY[3], POOL_KEY[4]],
@@ -334,12 +341,22 @@ async function main() {
           `other: owed BTCB ${owedBtc} wei, received USDTB ${outUsdt} wei ` +
           `(pool-given output), event delta=${negDelta ?? "<no event decoded>"}`;
       }
+      probeObserved = true;
     } catch (e) {
-      convention = `other: negative leg reverted (${revertDataOf(e)})`;
+      const data = revertDataOf(e);
+      convention = `other: negative leg reverted (${data})`;
+      // Hex revert data = a real on-chain outcome (observed); anything else
+      // (send/connection error, null receipt) means nothing was measured.
+      probeObserved = data.startsWith("0x");
     }
     console.log(`SWAP-CONVENTION ${convention}`);
 
-    console.log("\nFORK-V4-SWAP-PASSED");
+    if (probeObserved) {
+      console.log("\nFORK-V4-SWAP-PASSED");
+    } else {
+      console.log("\nFORK-V4-SWAP-PASSED-WITHOUT-CONVENTION");
+      process.exitCode = 1;
+    }
   } finally {
     await stopAnvil(anvil.proc, anvilExited);
     const out = anvilOutput().trim();
