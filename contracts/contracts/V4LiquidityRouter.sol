@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {V4RouterBase} from "./V4RouterBase.sol";
 
 /// @notice Minimal V4 PoolManager interface for liquidity management.
 interface IV4PoolManager {
@@ -37,12 +37,7 @@ interface IV4PoolManager {
 
 /// @title V4 Liquidity Router
 /// @notice Adds liquidity to V4 PoolManager pools via the unlock/settle callback pattern.
-contract V4LiquidityRouter {
-    IV4PoolManager public immutable poolManager;
-    address public owner;
-
-    int256 private constant INT128_MASK = 0xffffffffffffffffffffffffffffffff;
-
+contract V4LiquidityRouter is V4RouterBase {
     /// @notice Emitted after a successful liquidity add.
     /// @notice The delta field is the packed draft-era BalanceDelta: upper 128 bits = amount0,
     /// lower 128 bits = amount1, each a signed int128 (negative = owed by the owner).
@@ -57,15 +52,11 @@ contract V4LiquidityRouter {
         int256 delta
     );
 
-    constructor(address _poolManager) {
-        poolManager = IV4PoolManager(_poolManager);
-        owner = msg.sender;
-    }
+    constructor(address _poolManager) V4RouterBase(_poolManager) {}
 
-    function transferOwnership(address newOwner) external {
-        require(msg.sender == owner, "only owner");
-        require(newOwner != address(0), "zero address");
-        owner = newOwner;
+    /// @notice The base's immutable PoolManager, cast to the liquidity router's richer interface.
+    function _poolManager() internal view returns (IV4PoolManager) {
+        return IV4PoolManager(address(poolManager));
     }
 
     /// @notice Add liquidity to a V4 pool. Only owner (Keeper) can call.
@@ -95,7 +86,7 @@ contract V4LiquidityRouter {
         );
 
         bytes memory data = abi.encode(key, tickLower, tickUpper, liquidity, amount0Max, amount1Max);
-        delta = abi.decode(poolManager.unlock(data), (int256));
+        delta = abi.decode(_poolManager().unlock(data), (int256));
     }
 
     /// @notice Called by PoolManager during unlock.
@@ -118,7 +109,7 @@ contract V4LiquidityRouter {
             salt: bytes32(0)
         });
 
-        int256 delta = poolManager.modifyLiquidity(key, params, "");
+        int256 delta = _poolManager().modifyLiquidity(key, params, "");
 
         // Unpack BalanceDelta: upper 128 bits = amount0, lower 128 bits = amount1
         // For a liquidity add both amounts are negative: the owner owes (is debited) both currencies
@@ -149,34 +140,4 @@ contract V4LiquidityRouter {
 
         return abi.encode(delta);
     }
-
-    /// @notice Settle a currency debit (tokens we owe to PoolManager).
-    /// @dev The draft-era Sepolia PoolManager's settle() measures its own token
-    /// balance accumulated since the last sync(), so the owed amount must be
-    /// transferred directly to the PoolManager after sync(). Router-held funds
-    /// plus approve are invisible to it and unlock() reverts CurrencyNotSettled.
-    function _settleCurrency(address currency, uint256 amount) internal {
-        if (currency == address(0)) {
-            poolManager.settle{value: amount}();
-        } else {
-            poolManager.sync(currency);
-            bool ok = IERC20(currency).transferFrom(owner, address(poolManager), amount);
-            require(ok, "transferFrom failed");
-            poolManager.settle();
-        }
-    }
-
-    /// @notice Allow owner to recover any tokens sent to this contract by mistake.
-    function recoverTokens(address token, uint256 amount) external {
-        require(msg.sender == owner, "only owner");
-        if (token == address(0)) {
-            (bool sent,) = owner.call{value: amount}("");
-            require(sent, "ETH transfer failed");
-        } else {
-            bool ok = IERC20(token).transfer(owner, amount);
-            require(ok, "token transfer failed");
-        }
-    }
-
-    receive() external payable {}
 }
