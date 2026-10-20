@@ -190,6 +190,10 @@ func main() {
 		return nil, lastErr
 	}
 
+	// Block ranges whose logs could not be fetched even in 1k chunks. Any
+	// "not found" verdict below is unproven while this is non-empty.
+	var skipped []string
+
 	if !quick {
 		for start := from; start <= to; start += chunkSize {
 			end := start + chunkSize - 1
@@ -208,34 +212,35 @@ func main() {
 						e2 = end
 					}
 					logs2, err2 := fetchRange(s2, e2, [][]common.Hash{{topicInit, topicModLiq, topicSwap}})
-				if err2 != nil {
-					fmt.Fprintf(os.Stderr, "getLogs %d..%d failed even at 1k chunks: %v (continuing)\n", s2, e2, err2)
+					if err2 != nil {
+						fmt.Fprintf(os.Stderr, "getLogs %d..%d failed even at 1k chunks: %v (continuing)\n", s2, e2, err2)
+						skipped = append(skipped, fmt.Sprintf("%d..%d", s2, e2))
+						continue
+					}
+					logs = append(logs, logs2...)
+				}
+			}
+			time.Sleep(150 * time.Millisecond)
+			for _, lg := range logs {
+				pid := lg.Topics[1]
+				if _, tracked := poolIDs[pid]; !tracked {
 					continue
 				}
-				logs = append(logs, logs2...)
+				switch lg.Topics[0] {
+				case topicInit:
+					inits[pid] = &initEv{block: lg.BlockNumber, sqrt: new(big.Int).SetBytes(lg.Data[:32]), tick: signExtend24(lg.Data[32:64])}
+				case topicModLiq:
+					mods[pid] = append(mods[pid], modLiq{
+						block:  lg.BlockNumber,
+						sender: common.BytesToAddress(lg.Topics[2].Bytes()),
+						lower:  signExtend24(lg.Data[:32]),
+						upper:  signExtend24(lg.Data[32:64]),
+						delta:  toSigned256(lg.Data[64:96]),
+					})
+				case topicSwap:
+					swaps[pid]++
+				}
 			}
-		}
-		time.Sleep(150 * time.Millisecond)
-		for _, lg := range logs {
-			pid := lg.Topics[1]
-			if _, tracked := poolIDs[pid]; !tracked {
-				continue
-			}
-			switch lg.Topics[0] {
-			case topicInit:
-				inits[pid] = &initEv{block: lg.BlockNumber, sqrt: new(big.Int).SetBytes(lg.Data[:32]), tick: signExtend24(lg.Data[32:64])}
-			case topicModLiq:
-				mods[pid] = append(mods[pid], modLiq{
-					block:  lg.BlockNumber,
-					sender: common.BytesToAddress(lg.Topics[2].Bytes()),
-					lower:  signExtend24(lg.Data[:32]),
-					upper:  signExtend24(lg.Data[32:64]),
-					delta:  toSigned256(lg.Data[64:96]),
-				})
-			case topicSwap:
-				swaps[pid]++
-			}
-		}
 		}
 	} // !quick
 
@@ -350,6 +355,7 @@ func main() {
 		}
 	}
 
+	absenceNote := ternary(len(skipped) > 0, " (scan incomplete)", "")
 	for pid, pair := range poolIDs {
 		fmt.Printf("=== %s (poolId %s) ===\n", pair, pid.Hex())
 
@@ -360,7 +366,7 @@ func main() {
 			fmt.Printf("  initialized: block %d, sqrtPriceX96=%s (price1Per0≈%.10f), tick=%d\n",
 				ev.block, ev.sqrt.String(), price, ev.tick)
 		} else {
-			fmt.Printf("  initialized: NOT FOUND in scan window\n")
+			fmt.Printf("  initialized: NOT FOUND in scan window%s\n", absenceNote)
 		}
 
 		if ms := mods[pid]; len(ms) > 0 {
@@ -372,7 +378,7 @@ func main() {
 			}
 			fmt.Printf("  → %d events, net lifetime delta %s\n", len(ms), net.String())
 		} else {
-			fmt.Printf("  modifyLiquidity: NONE — liquidity was never added\n")
+			fmt.Printf("  modifyLiquidity: NONE — liquidity was never added%s\n", absenceNote)
 		}
 
 		fmt.Printf("  swaps ever: %d\n", swaps[pid])
@@ -447,6 +453,12 @@ func main() {
 			fmt.Printf("  quote zeroForOne=%-5v OK: amountOut=%s\n", dir, new(big.Int).SetBytes(raw[:32]).String())
 		}
 		fmt.Println()
+	}
+
+	if len(skipped) > 0 {
+		fmt.Printf("\nCOVERAGE INCOMPLETE: %d ranges skipped (%s)\n", len(skipped), strings.Join(skipped, ", "))
+		fmt.Println("verdicts above are unverified for those ranges — this is incomplete coverage, not proven absence")
+		os.Exit(2) // same code as must()
 	}
 }
 
