@@ -42,7 +42,7 @@ const POOL_KEY = [BTCB, USDTB, 3000, 60, ethers.ZeroAddress] as const;
 const AMOUNT_BTCB = ethers.parseUnits("0.01", 18);
 const AMOUNT_USDTB = ethers.parseUnits("2000", 18);
 
-// The swap under test: exact-input 0.0001 BTCB -> USDTB, no slippage guard
+// The swap under test: 0.0001 BTCB -> USDTB, POSITIVE amountSpecified = exact-output on this draft bytecode (exact-input is covered by the CONVENTION PROBE below), no slippage guard
 const SWAP_AMOUNT = 1e14; // 0.0001 BTCB
 const SQRT_PRICE_LIMIT = 4295128740; // MIN_SQRT_RATIO + 1
 
