@@ -284,10 +284,17 @@ contracts/scripts/
   export-config.ts          → Step 6: write contracts.json (chain addresses)
   export-keeper-config.ts   → Step 6: write config.json (runtime settings)
   deploy-v4-swap-router.ts → Step 7: V4SwapRouter deployment
+  deploy-v4-liquidity-router.ts → Step 7: V4LiquidityRouter deployment
+  seed-v4-liquidity.ts      → Step 7: seed V4 pools with full-range liquidity
+  verify-v4-liquidity.ts    → Step 7: verify V4 pool health (liquidity + quotes)
   burn-lp.ts                → Step 8: LP burn
   check-balances.ts         → Step 9: verify token/LP balances
   check-pool-state.ts       → Step 9: verify pool initialization
 ```
+
+The three V4 liquidity scripts are re-run from `contracts/` via
+`npm run deploy-v4-liquidity-router`, `npm run seed-v4-liquidity`,
+`npm run verify-v4-liquidity`.
 
 ---
 
