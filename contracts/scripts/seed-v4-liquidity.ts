@@ -60,8 +60,8 @@ function loadRouterAddress(): string {
   let parsed: { contracts?: { v4LiquidityRouter?: unknown } };
   try {
     parsed = JSON.parse(readFileSync(contractsPath, "utf-8"));
-  } catch {
-    throw new Error(`${contractsPath} missing or unreadable`);
+  } catch (err) {
+    throw new Error(`${contractsPath} missing or unreadable: ${err instanceof Error ? err.message : String(err)}`);
   }
   const addr = parsed.contracts?.v4LiquidityRouter;
   if (typeof addr !== "string" || !ethers.isAddress(addr)) {
