@@ -170,19 +170,19 @@ func signExtend24Bit(val *big.Int) *big.Int {
 // LiquidityReader capability. The draft-era Sepolia PoolManager exposes no
 // getLiquidity(bytes32) view, so the liquidity word is read with extsload at
 // poolStateSlot + V4PoolStateLiquiditySlotOffset.
-func (c *V4Client) GetLiquidity(ctx context.Context, poolAddress common.Address) (*big.Int, error) {
-	poolKey, ok := c.poolKeys[poolAddress]
+func (c *V4Client) GetLiquidity(ctx context.Context, poolIDAddress common.Address) (*big.Int, error) {
+	poolKey, ok := c.poolKeys[poolIDAddress]
 	if !ok {
-		return nil, fmt.Errorf("V4 GetLiquidity: no pool key for %s", poolAddress.Hex())
+		return nil, fmt.Errorf("V4 GetLiquidity: no pool key for %s", poolIDAddress.Hex())
 	}
 
 	word, err := c.readPoolStateSlot(ctx, poolKey, V4PoolStateLiquiditySlotOffset)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read liquidity slot for pool %s: %w", poolAddress.Hex(), err)
+		return nil, fmt.Errorf("failed to read liquidity slot for pool %s: %w", poolIDAddress.Hex(), err)
 	}
 
 	liquidity := liquidityFromStateWord(word)
-	log.Printf("V4 GetLiquidity: pool=%s liquidity=%s", poolAddress.Hex(), liquidity.String())
+	log.Printf("V4 GetLiquidity: pool=%s liquidity=%s", poolIDAddress.Hex(), liquidity.String())
 	return liquidity, nil
 }
 

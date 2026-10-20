@@ -255,9 +255,9 @@ func (c *fakeLiquidityClient) PoolVersion() chain.PoolVersion {
 	return c.version
 }
 
-func (c *fakeLiquidityClient) GetLiquidity(_ context.Context, poolAddress common.Address) (*big.Int, error) {
+func (c *fakeLiquidityClient) GetLiquidity(_ context.Context, poolIDAddress common.Address) (*big.Int, error) {
 	c.liquidityCalls++
-	c.gotAddr = poolAddress
+	c.gotAddr = poolIDAddress
 	return c.liquidity, c.err
 }
 
