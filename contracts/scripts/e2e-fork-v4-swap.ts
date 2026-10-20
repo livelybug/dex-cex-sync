@@ -97,7 +97,11 @@ function revertDataOf(e: unknown): string {
 }
 
 async function main() {
-  const anvil = await startAnvilFork();
+  // Pin the fork to a pre-seed block so the seeding leg's post-seed liquidity
+  // assertion stays falsifiable now that the live pools are seeded: forking
+  // latest state would inherit non-zero liquidity and the check could never
+  // fail. First live seeding tx landed at block 11933765 (issue #16, 2026-10-17).
+  const anvil = await startAnvilFork({ forkBlockNumber: 11933764 });
   const rpcUrl = anvil.rpcUrl;
   const anvilOutput = anvil.output;
   const anvilExited = anvil.isDead;
