@@ -69,7 +69,7 @@ contract V4SwapRouter {
     /// @notice Execute a swap on V4 PoolManager. Only owner (Keeper) can call.
     /// @param key The pool key
     /// @param zeroForOne Direction of swap: true = currency0→currency1, false = currency1→currency0
-    /// @param amountSpecified The amount of the input token (exactInput: positive value)
+    /// @param amountSpecified Swap amount: NEGATIVE = exact-input (amount to spend), POSITIVE = exact-output (amount to receive) — inverted vs upstream V4; matches the draft-era Sepolia PoolManager
     /// @param sqrtPriceLimitX96 The price limit for the swap
     /// @param amountOutMinimum Minimum output amount (slippage protection). 0 = no protection.
     function executeSwap(
