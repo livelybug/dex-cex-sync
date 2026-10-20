@@ -127,6 +127,11 @@ contract V4LiquidityRouterTest is Test {
         router = new V4LiquidityRouter(address(poolManager));
         token0 = new MockERC20();
         token1 = new MockERC20();
+        // The router requires currency0 < currency1; addresses from `new` are
+        // not order-guaranteed, so keep the test key's currencies sorted.
+        if (address(token0) > address(token1)) {
+            (token0, token1) = (token1, token0);
+        }
         token0.mint(owner, 1_000_000e18);
         token1.mint(owner, 1_000_000e18);
         token0.approve(address(router), type(uint256).max);
@@ -210,6 +215,28 @@ contract V4LiquidityRouterTest is Test {
     function testAddLiquidityZeroLiquidity() public {
         vm.expectRevert("zero liquidity");
         router.addLiquidity(key, -887220, 887220, 0, 1.5e18, 2.5e18);
+    }
+
+    function testAddLiquidityTicksNotOrdered() public {
+        vm.expectRevert(bytes("tickLower >= tickUpper"));
+        router.addLiquidity(key, 887220, -887220, 5e18, 1.5e18, 2.5e18);
+    }
+
+    function testAddLiquidityFlippedCurrencies() public {
+        IV4PoolManager.PoolKey memory flipped = IV4PoolManager.PoolKey({
+            currency0: key.currency1,
+            currency1: key.currency0,
+            fee: 3000,
+            tickSpacing: 60,
+            hooks: address(0)
+        });
+        vm.expectRevert(bytes("currency0 >= currency1"));
+        router.addLiquidity(flipped, -887220, 887220, 5e18, 1.5e18, 2.5e18);
+    }
+
+    function testAddLiquidityTicksMisaligned() public {
+        vm.expectRevert(bytes("ticks misaligned"));
+        router.addLiquidity(key, -887219, 887220, 5e18, 1.5e18, 2.5e18);
     }
 
     function testRecoverTokensRevertsWhenTransferReturnsFalse() public {

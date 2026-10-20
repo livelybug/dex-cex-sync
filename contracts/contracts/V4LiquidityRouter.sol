@@ -87,6 +87,12 @@ contract V4LiquidityRouter {
     ) external returns (int256 delta) {
         require(msg.sender == owner, "only owner");
         require(liquidity > 0, "zero liquidity");
+        require(tickLower < tickUpper, "tickLower >= tickUpper");
+        require(key.currency0 < key.currency1, "currency0 >= currency1");
+        require(
+            tickLower % key.tickSpacing == 0 && tickUpper % key.tickSpacing == 0,
+            "ticks misaligned"
+        );
 
         bytes memory data = abi.encode(key, tickLower, tickUpper, liquidity, amount0Max, amount1Max);
         delta = abi.decode(poolManager.unlock(data), (int256));
