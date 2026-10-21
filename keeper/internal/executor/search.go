@@ -30,14 +30,37 @@ type SearchResult struct {
 	Quote    *chain.SwapQuote
 }
 
-// SearchOptimalAmount searches for the swap amount that minimises loss while
-// bringing the pool price back within ±1% of the Binance reference.
+// searchFloorWei is the smallest amount the bracketing ladder tries. The old
+// ladder started at 1e18 (one whole token), but the seeded V4 pools hold only
+// ~0.01 BTC / ~0.1 ETH of depth and their ±1% windows sit at 1e13–1e17 wei —
+// below the first rung (issue #34). 1e12 brackets every measured window from
+// below while keeping the search a few dozen eth_calls.
+const searchFloorWei = 1e12
+
+// maxBisectionSteps bounds the binary refinement between bracketing rungs.
+// Each step halves the interval, so 48 steps reach single-wei precision from
+// a ×2-wide bracket; the convergence exit usually stops far sooner.
+const maxBisectionSteps = 48
+
+// refineTolerance (0.05%) is close enough to the target to stop refining: the
+// acceptance window is ±1%, so further quotes buy no additional correctness.
+const refineTolerance = 0.0005
+
+// degenerateDeviation is the sentinel estimateDeviationAfterSwap returns for
+// quotes it cannot price (nil/zero amounts).
+const degenerateDeviation = 1e18
+
+// SearchOptimalAmount searches for the swap amount that brings the pool price
+// back within ±1% of the Binance reference, as close to the target as possible.
 //
-// Strategy: double the candidate amount (1→2→4→8... units of 1e18) until it
-// exceeds reserveLimit (10% of pool reserves). For each candidate, simulate the
-// swap via the quoter and check if the resulting price deviation is within ±1%.
-// Pick the candidate with minimum loss (minimum tokenIn * price difference).
-// If no candidate brings price within threshold, return an error.
+// The post-swap deviation moves monotonically through the target as the swap
+// grows (selling base pushes the overpriced pool down, buying base pushes the
+// underpriced pool up) and starts on the correction side of zero: positive
+// when selling base, negative when buying. Strategy: double the candidate
+// amount from searchFloorWei up to reserveLimit until two rungs bracket the
+// deviation's sign change, then binary-refine between them toward the zero
+// crossing. If no candidate lands within ±1%, return an error saying whether
+// quotes reverted or landed outside the window.
 func SearchOptimalAmount(
 	ctx context.Context,
 	quoter chain.PoolQuerier,
@@ -52,88 +75,95 @@ func SearchOptimalAmount(
 		return nil, fmt.Errorf("reserve limit must be positive")
 	}
 
-	unit := big.NewInt(1e18)
-	var bestResult *SearchResult
-	var bestDeviation float64 = 1e18
-
 	attempts, failures := 0, 0
 	var lastQuoteErr error
+	closestDev := degenerateDeviation // smallest-|deviation| successful quote, for the error message
 
-	// Exponential search: 1, 2, 4, 8, 16, ...
-	for amount := new(big.Int).Set(unit); amount.Cmp(reserveLimit) <= 0; amount.Lsh(amount, 1) {
+	var best *SearchResult
+	bestDev := 1e18
+
+	// probe quotes one candidate amount, tracking the best in-window result.
+	probe := func(amount *big.Int) (dev float64, err error) {
 		attempts++
 		quote, err := quoter.QuoteSwap(ctx, poolAddr, tokenIn, amount)
 		if err != nil {
 			failures++
 			lastQuoteErr = err
-			continue
+			return 0, err
 		}
-
-		// Estimate resulting price after swap
-		resultingDeviation := estimateDeviationAfterSwap(quote, targetPrice, isSellBase)
-		absDeviation := abs(resultingDeviation)
-
-		// Is this within ±1% threshold?
-		if absDeviation <= 0.01 && (bestResult == nil || absDeviation < bestDeviation) {
-			bestResult = &SearchResult{
+		dev = estimateDeviationAfterSwap(quote, targetPrice, isSellBase)
+		if abs(dev) < abs(closestDev) {
+			closestDev = dev
+		}
+		if absDev := abs(dev); absDev <= 0.01 && absDev < bestDev {
+			best = &SearchResult{
 				AmountIn: new(big.Int).Set(amount),
 				Quote:    quote,
 			}
-			bestDeviation = absDeviation
+			bestDev = absDev
 		}
+		return dev, nil
 	}
 
-	// Also try linear refinement around the best found amount
-	if bestResult != nil {
-		// Refine by trying amounts between bestResult.AmountIn/2 and bestResult.AmountIn
-		refined := refineSearch(ctx, quoter, poolAddr, tokenIn, isSellBase, targetPrice, bestResult, reserveLimit)
-		if refined != nil {
-			return refined, nil
-		}
-		return bestResult, nil
+	// Virtual lower bracket: the un-swapped pool, whose deviation sits on the
+	// correction side of zero. Never probed, only bounds the first interval.
+	prevAmount := big.NewInt(1)
+	prevDev := 1.0
+	if !isSellBase {
+		prevDev = -1.0
 	}
 
-	if failures > 0 && failures == attempts {
-		return nil, fmt.Errorf("all %d candidate quotes failed; last error: %w", failures, lastQuoteErr)
-	}
-	return nil, fmt.Errorf("no swap amount found that brings price within ±1%% of target %.6f (%d of %d quotes failed)", targetPrice, failures, attempts)
-}
-
-// refineSearch tries amounts between the best found amount and its half
-// to find a closer result.
-func refineSearch(
-	ctx context.Context,
-	quoter chain.PoolQuerier,
-	poolAddr, tokenIn common.Address,
-	isSellBase bool,
-	targetPrice float64,
-	best *SearchResult,
-	reserveLimit *big.Int,
-) *SearchResult {
-	half := new(big.Int).Rsh(best.AmountIn, 1)
-	if half.Sign() == 0 {
-		return nil
-	}
-
-	unit := big.NewInt(1e18)
-	for amt := new(big.Int).Set(half); amt.Cmp(best.AmountIn) < 0; amt.Add(amt, unit) {
-		if amt.Cmp(reserveLimit) > 0 {
-			break
-		}
-		quote, err := quoter.QuoteSwap(ctx, poolAddr, tokenIn, amt)
+	for amount := big.NewInt(searchFloorWei); amount.Cmp(reserveLimit) <= 0; amount.Lsh(amount, 1) {
+		dev, err := probe(amount)
 		if err != nil {
 			continue
 		}
-		dev := abs(estimateDeviationAfterSwap(quote, targetPrice, isSellBase))
-		if dev <= 0.01 {
-			return &SearchResult{
-				AmountIn: new(big.Int).Set(amt),
-				Quote:    quote,
-			}
+		if dev != degenerateDeviation && (prevDev*dev < 0 || dev == 0) {
+			refineBetween(prevAmount, amount, isSellBase, probe)
 		}
+		if best != nil && bestDev <= refineTolerance {
+			return best, nil // already at the target; larger rungs cannot improve
+		}
+		prevAmount, prevDev = new(big.Int).Set(amount), dev
 	}
 
-	return nil
+	if best != nil {
+		return best, nil
+	}
+	if attempts == 0 {
+		return nil, fmt.Errorf("reserve limit %s wei is below the search floor %d wei; no candidates probed", reserveLimit.String(), int64(searchFloorWei))
+	}
+	if failures == attempts {
+		return nil, fmt.Errorf("all %d candidate quotes failed; last error: %w", failures, lastQuoteErr)
+	}
+	return nil, fmt.Errorf(
+		"no swap amount found that brings price within ±1%% of target %.6f: %d of %d quotes landed outside the window (closest deviation %+.2f%%), %d quotes failed",
+		targetPrice, attempts-failures, attempts, closestDev*100, failures)
+}
+
+// refineBetween binary-refines the deviation's sign change between lo (still
+// on the correction side) and hi (past the target) toward the zero crossing,
+// recording candidates through probe.
+func refineBetween(lo, hi *big.Int, isSellBase bool, probe func(*big.Int) (float64, error)) {
+	for step := 0; step < maxBisectionSteps; step++ {
+		mid := new(big.Int).Add(lo, hi)
+		mid.Rsh(mid, 1)
+		if mid.Cmp(lo) == 0 || mid.Cmp(hi) == 0 {
+			return // bracket collapsed to adjacent wei
+		}
+		dev, err := probe(mid)
+		if err != nil {
+			return // cannot maintain the bracket; keep what the ladder found
+		}
+		if abs(dev) <= refineTolerance {
+			return // converged near the target; stop spending quotes
+		}
+		if (dev >= 0) == isSellBase {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
 }
 
 // estimateDeviationAfterSwap estimates the price deviation after a swap,
@@ -142,13 +172,13 @@ func refineSearch(
 // in is quote, so the effective price is in/out.
 func estimateDeviationAfterSwap(quote *chain.SwapQuote, targetPrice float64, isSellBase bool) float64 {
 	if quote == nil || quote.AmountOut == nil || quote.AmountIn == nil || quote.AmountIn.Sign() == 0 {
-		return 1e18
+		return degenerateDeviation
 	}
 
 	num, den := quote.AmountOut, quote.AmountIn
 	if !isSellBase {
 		if quote.AmountOut.Sign() == 0 {
-			return 1e18
+			return degenerateDeviation
 		}
 		num, den = quote.AmountIn, quote.AmountOut
 	}

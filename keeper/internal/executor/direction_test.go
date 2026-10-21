@@ -58,6 +58,19 @@ func TestDetermineDirection(t *testing.T) {
 			wantIn:     quoteToken,
 			wantSell:   false,
 		},
+		{
+			// Issue #34 root cause 2: v4 eth_btc was seeded price-inverted —
+			// in-pool 1 ETH = 35.3 BTC vs derived target 0.0295 BTC/ETH. The
+			// raw quote-per-base deviation (+119500%) correctly says the base is
+			// overpriced; the keeper must sell it, never flip the price
+			// orientation before deciding direction.
+			name:       "price-inverted pool (+119500%) → sell the overpriced base",
+			deviation:  (35.3 - 0.0295) / 0.0295,
+			baseToken:  baseToken,
+			quoteToken: quoteToken,
+			wantIn:     baseToken,
+			wantSell:   true,
+		},
 	}
 
 	for _, tt := range tests {

@@ -42,33 +42,26 @@ func (m *mockQuerier) QuoteSwap(ctx context.Context, poolAddress common.Address,
 }
 
 func TestSearchOptimalAmountFindsValid(t *testing.T) {
-	poolAddr := common.HexToAddress("0xpool")
-	tokenIn := common.HexToAddress("0xBTC")
-	reserveLimit := big.NewInt(1e18) // 1 BTC reserve limit (10% of pool)
+	// Deep pool (10M quote tokens) at marginal price 72500 vs target 70000
+	// (+3.57%, sell side). Selling a base tokens moves the average execution
+	// price y/(x+a) = 1e25/(1.37931e20+a) across the target at a ≈ 4.93e18 wei
+	// (~4.9 tokens). The ±1% window [69300, 70700] maps to a ∈ [3.51e18, 6.37e18]
+	// (constant-product closed form) — entirely above one whole token, so this
+	// pins the deep-pool case while the ladder starts below 1e18 (issue #34).
+	quoter := newCPQuoter(72500)
+	reserveLimit := new(big.Int).Mul(big.NewInt(10), big.NewInt(1e18))
 
-	// Mock quotes that simulate price correction
-	// When swapping 1e18 (1 BTC), quote gives 70000e18 USDT → effective price = 70000
-	// Target price = 70000 → deviation = 0 → perfect!
-	quoter := &mockQuerier{
-		quotes: map[string]*chain.SwapQuote{
-			tokenIn.Hex() + ":1000000000000000000": {
-				AmountIn:  big.NewInt(1e18),
-				AmountOut: new(big.Int).Mul(big.NewInt(70000), big.NewInt(1e18)),
-				TokenIn:   tokenIn,
-				TokenOut:  common.HexToAddress("0xUSDT"),
-			},
-		},
-	}
-
-	result, err := SearchOptimalAmount(context.Background(), quoter, poolAddr, tokenIn, true, 70000.0, reserveLimit, DefaultSearchConfig())
+	result, err := SearchOptimalAmount(context.Background(), quoter, common.HexToAddress("0xpool"), mockBase, true, 70000.0, reserveLimit, DefaultSearchConfig())
 	if err != nil {
 		t.Fatalf("SearchOptimalAmount() error = %v", err)
 	}
 	if result == nil {
 		t.Fatal("SearchOptimalAmount() returned nil result")
 	}
-	if result.AmountIn.Cmp(big.NewInt(0)) <= 0 {
-		t.Errorf("AmountIn = %v, want positive", result.AmountIn)
+	lo := new(big.Int).Mul(big.NewInt(35), big.NewInt(1e17))
+	hi := new(big.Int).Mul(big.NewInt(64), big.NewInt(1e17))
+	if result.AmountIn.Cmp(lo) < 0 || result.AmountIn.Cmp(hi) > 0 {
+		t.Errorf("AmountIn = %s wei, want within the ±1%% window [%s, %s]", result.AmountIn, lo, hi)
 	}
 }
 
@@ -92,7 +85,13 @@ func TestSearchOptimalAmountNoSolution(t *testing.T) {
 
 	_, err := SearchOptimalAmount(context.Background(), quoter, poolAddr, tokenIn, true, 70000.0, reserveLimit, DefaultSearchConfig())
 	if err == nil {
-		t.Error("SearchOptimalAmount() expected error when no solution exists")
+		t.Fatal("SearchOptimalAmount() expected error when no solution exists")
+	}
+	// Issue #34 side finding: quotes that succeed but land outside the ±1%
+	// window (e.g. the draft-era V4 quoter pinning output at pool contents when
+	// a swap exceeds liquidity) must not be reported as quote failures.
+	if !strings.Contains(err.Error(), "outside the window") {
+		t.Errorf("error should say the quotes landed outside the window, got: %v", err)
 	}
 }
 
