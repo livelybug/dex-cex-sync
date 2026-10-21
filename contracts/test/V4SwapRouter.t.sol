@@ -3,20 +3,13 @@ pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {V4SwapRouter, IV4PoolManager} from "../contracts/V4SwapRouter.sol";
+import {MockERC20, FalseReturnERC20, MockPoolManagerBase} from "./mocks/V4Mocks.sol";
 
-/// @notice The callback interface the router must implement, as the real PoolManager sees it.
-interface IUnlockCallback {
-    function unlockCallback(bytes calldata data) external returns (bytes memory);
-}
-
-/// @notice Minimal PoolManager mock: unlock calls the router back, swap records
-/// its arguments and returns a BalanceDelta packed from configured amounts.
-contract MockPoolManager {
+/// @notice Minimal PoolManager mock: swap records its arguments and returns a
+/// BalanceDelta packed from configured amounts.
+contract MockPoolManager is MockPoolManagerBase {
     IV4PoolManager.PoolKey public lastKey;
     IV4PoolManager.SwapParams public lastParams;
-    bytes public lastHookData;
-    uint256 public settleCount;
-    mapping(address => uint256) public syncCount;
 
     int128 public delta0;
     int128 public delta1;
@@ -30,15 +23,6 @@ contract MockPoolManager {
         delta1 = _delta1;
     }
 
-    /// @dev Pack two signed amounts into a BalanceDelta-style int256.
-    function pack(int128 amount0, int128 amount1) public pure returns (int256) {
-        return int256((uint256(uint128(amount0)) << 128) | uint128(amount1));
-    }
-
-    function unlock(bytes calldata data) external returns (bytes memory) {
-        return IUnlockCallback(msg.sender).unlockCallback(data);
-    }
-
     function swap(
         IV4PoolManager.PoolKey calldata key,
         IV4PoolManager.SwapParams calldata params,
@@ -50,47 +34,10 @@ contract MockPoolManager {
         delta = pack(delta0, delta1);
     }
 
-    function sync(address currency) external {
-        syncCount[currency]++;
-    }
-
-    function settle() external payable returns (uint256 paid) {
-        settleCount++;
-        paid = msg.value;
-    }
-
     function take(address currency, address to, uint256 amount) external {
         lastTakeCurrency = currency;
         lastTakeTo = to;
         lastTakeAmount = amount;
-    }
-}
-
-/// @notice Minimal ERC20 used to observe the router's pulls from the owner.
-contract MockERC20 {
-    mapping(address => uint256) public balanceOf;
-    mapping(address => mapping(address => uint256)) public allowance;
-
-    function mint(address to, uint256 amount) external {
-        balanceOf[to] += amount;
-    }
-
-    function transfer(address to, uint256 amount) external returns (bool) {
-        balanceOf[msg.sender] -= amount;
-        balanceOf[to] += amount;
-        return true;
-    }
-
-    function approve(address spender, uint256 amount) external returns (bool) {
-        allowance[msg.sender][spender] = amount;
-        return true;
-    }
-
-    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
-        allowance[from][msg.sender] -= amount;
-        balanceOf[from] -= amount;
-        balanceOf[to] += amount;
-        return true;
     }
 }
 
@@ -236,5 +183,43 @@ contract V4SwapRouterTest is Test {
         vm.prank(alice);
         vm.expectRevert("not poolManager");
         router.unlockCallback("");
+    }
+
+    function testExecuteSwapRevertsWhenTransferFromReturnsFalse() public {
+        FalseReturnERC20 badToken = new FalseReturnERC20();
+        badToken.mint(owner, 1_000_000e18);
+        badToken.approve(address(router), type(uint256).max);
+        IV4PoolManager.PoolKey memory badKey = IV4PoolManager.PoolKey({
+            currency0: address(badToken),
+            currency1: address(token1),
+            fee: 3000,
+            tickSpacing: 60,
+            hooks: address(0)
+        });
+
+        // owe currency0: the router settles it with transferFrom, which returns false
+        poolManager.setDelta(-1e18, 2e18);
+        vm.expectRevert(bytes("transferFrom failed"));
+        router.executeSwap(badKey, true, 1e18, MIN_SQRT_LIMIT, 0);
+    }
+
+    function testRecoverTokensRevertsWhenTransferReturnsFalse() public {
+        FalseReturnERC20 badToken = new FalseReturnERC20();
+        badToken.mint(address(router), 1e18);
+        vm.expectRevert(bytes("token transfer failed"));
+        router.recoverTokens(address(badToken), 1e18);
+    }
+
+    function testRecoverTokensHappyPath() public {
+        token0.mint(address(router), 1e18);
+        router.recoverTokens(address(token0), 1e18);
+        assertEq(token0.balanceOf(address(router)), 0);
+        assertEq(token0.balanceOf(owner), 1_000_000e18 + 1e18);
+    }
+
+    function testRecoverTokensFailsForNonOwner() public {
+        vm.prank(alice);
+        vm.expectRevert("only owner");
+        router.recoverTokens(address(token0), 1e18);
     }
 }

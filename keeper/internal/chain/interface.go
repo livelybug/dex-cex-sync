@@ -65,6 +65,11 @@ type ChainClient interface {
 // LiquidityReader is an optional ChainClient capability. V4 clients implement
 // it because the draft-era Sepolia PoolManager exposes no getLiquidity view
 // and liquidity must be read via extsload (see V4Client.GetLiquidity).
+// poolIDAddress is the low 160 bits of the pool's keccak256 poolId, as
+// produced by deriveV4PoolID — NOT the canonical 32-byte poolId and NOT a
+// contract address; V4 pools have no contract.
+// GetLiquidity returns a non-nil value with a nil error on success; an
+// unseeded pool is reported as 0.
 type LiquidityReader interface {
-	GetLiquidity(ctx context.Context, poolAddress common.Address) (*big.Int, error)
+	GetLiquidity(ctx context.Context, poolIDAddress common.Address) (*big.Int, error)
 }

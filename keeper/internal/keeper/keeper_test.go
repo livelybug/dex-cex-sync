@@ -1,11 +1,15 @@
 package keeper
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,9 +21,11 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 
+	"dex-cex-sync/keeper/internal/binance"
 	"dex-cex-sync/keeper/internal/chain"
 	"dex-cex-sync/keeper/internal/config"
 	"dex-cex-sync/keeper/internal/db"
+	"dex-cex-sync/keeper/internal/events"
 	"dex-cex-sync/keeper/internal/executor"
 	"dex-cex-sync/keeper/internal/monitor"
 )
@@ -226,10 +232,11 @@ func TestCheckContractsHaveCode(t *testing.T) {
 // fakeLiquidityClient is a chain.ChainClient that also implements the
 // chain.LiquidityReader capability, for exercising checkV4PoolsLiquidity.
 type fakeLiquidityClient struct {
-	version   chain.PoolVersion
-	liquidity *big.Int
-	err       error
-	gotAddr   common.Address
+	version        chain.PoolVersion
+	liquidity      *big.Int
+	err            error
+	gotAddr        common.Address
+	liquidityCalls int
 }
 
 func (c *fakeLiquidityClient) GetPoolPrice(context.Context, common.Address) (*chain.PoolPrice, error) {
@@ -248,8 +255,9 @@ func (c *fakeLiquidityClient) PoolVersion() chain.PoolVersion {
 	return c.version
 }
 
-func (c *fakeLiquidityClient) GetLiquidity(_ context.Context, poolAddress common.Address) (*big.Int, error) {
-	c.gotAddr = poolAddress
+func (c *fakeLiquidityClient) GetLiquidity(_ context.Context, poolIDAddress common.Address) (*big.Int, error) {
+	c.liquidityCalls++
+	c.gotAddr = poolIDAddress
 	return c.liquidity, c.err
 }
 
@@ -341,5 +349,101 @@ func TestCheckStartupV4LiquidityClientWithoutReaderFatal(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "chain.LiquidityReader") {
 		t.Errorf("error should name the missing capability, got: %v", err)
+	}
+}
+
+// TestCheckStartupV4LiquidityWiring drives the full checkStartup path (balance
+// and contract-code checks included, both served by the balance fake) so the
+// zero-liquidity failure must surface through the checkV4PoolsLiquidity call
+// inside checkStartup. Deleting that call leaves this test red.
+func TestCheckStartupV4LiquidityWiring(t *testing.T) {
+	privateKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	poolAddr := "0x00000000000000000000000000000000000000d4"
+	client := &fakeLiquidityClient{version: chain.VersionV4, liquidity: big.NewInt(0)}
+	k := &Keeper{
+		cfg:        testConfig(),
+		rpc:        newBalanceRPCClient(t, big.NewInt(1e18)),
+		pools:      []PoolEntry{{Address: poolAddr, Version: chain.VersionV4, Pair: "btc_usdt", Client: client}},
+		privateKey: privateKey,
+	}
+
+	err = k.checkStartup(context.Background())
+	if err == nil {
+		t.Fatal("checkStartup() error = nil, want zero-liquidity failure surfaced through the startup path")
+	}
+	if !strings.Contains(err.Error(), "zero liquidity") {
+		t.Errorf("error should mention zero liquidity, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "v4 liquidity check") {
+		t.Errorf("error should be wrapped by checkStartup's v4 liquidity step, got: %v", err)
+	}
+	if client.gotAddr != common.HexToAddress(poolAddr) {
+		t.Errorf("GetLiquidity called with %s, want %s", client.gotAddr.Hex(), poolAddr)
+	}
+}
+
+// TestProcessBlockRechecksV4LiquidityAfterQuoteFailures covers the runtime
+// half of issue #16: liquidity pulled while the keeper runs keeps the WARN
+// spam anonymous, so after a streak of failed V4 quotes processBlock must
+// re-read liquidity once and name zero liquidity with pool address and pair.
+func TestProcessBlockRechecksV4LiquidityAfterQuoteFailures(t *testing.T) {
+	binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"symbol":%q,"price":"100.5"}`, r.URL.Query().Get("symbol"))
+	}))
+	defer binanceSrv.Close()
+
+	store, err := db.NewStore(":memory:")
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer store.Close()
+
+	// No V2 pools configured, so the scanner short-circuits without RPC calls.
+	scanner, err := events.NewScanner(newBalanceRPCClient(t, big.NewInt(1e18)), store, nil)
+	if err != nil {
+		t.Fatalf("create scanner: %v", err)
+	}
+
+	poolAddr := "0x00000000000000000000000000000000000000d4"
+	client := &fakeLiquidityClient{version: chain.VersionV4, liquidity: big.NewInt(0)}
+	k := &Keeper{
+		cfg:     testConfig(),
+		store:   store,
+		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
+		pools:   []PoolEntry{{Address: poolAddr, Version: chain.VersionV4, Pair: "btc_usdt", Client: client}},
+	}
+
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+
+	ctx := context.Background()
+	runBlocks := func(from, to uint64) {
+		t.Helper()
+		for block := from; block <= to; block++ {
+			if err := k.processBlock(ctx, block, scanner); err != nil {
+				t.Fatalf("processBlock(%d) error = %v", block, err)
+			}
+		}
+	}
+
+	runBlocks(1, v4LiquidityRecheckFailures)
+	if client.liquidityCalls != 1 {
+		t.Fatalf("GetLiquidity called %d times after %d failed quotes, want 1", client.liquidityCalls, v4LiquidityRecheckFailures)
+	}
+	for _, want := range []string{"zero liquidity", "issue #16", poolAddr, "btc_usdt"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log after the failure streak should contain %q, got:\n%s", want, logs.String())
+		}
+	}
+
+	// The probe fires once per streak, not on every failing block.
+	runBlocks(v4LiquidityRecheckFailures+1, 2*v4LiquidityRecheckFailures)
+	if client.liquidityCalls != 2 {
+		t.Fatalf("GetLiquidity called %d times after two failure streaks, want 2", client.liquidityCalls)
 	}
 }

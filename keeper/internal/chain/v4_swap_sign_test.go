@@ -1,6 +1,6 @@
 package chain
 
-// Regression guard for issue #16 (contract row C16): the deployed draft-era
+// Regression guard for issue #16: the deployed draft-era
 // Sepolia PoolManager 0xE03A1074c86CFeDd5C142C4F04F1a1536e203543 treats a
 // NEGATIVE amountSpecified as exact-INPUT and a POSITIVE one as exact-OUTPUT
 // (fork-measured on the real bytecode by
@@ -68,21 +68,38 @@ func decodeV4ExecuteSwap(t *testing.T, data []byte) v4ExecuteSwapArgs {
 	return args
 }
 
-// TestV4SwapSignExactInputNegated drives ExecuteSwap through the fake RPC and
-// decodes the calldata submitted with eth_estimateGas: amountSpecified must be
-// strictly negative and exactly -amountIn for a positive amountIn.
-func TestV4SwapSignExactInputNegated(t *testing.T) {
-	poolManager := common.HexToAddress("0x00000000000000000000000000000000000000e8")
-	quoter := common.HexToAddress("0x00000000000000000000000000000000000000e9")
-	swapRouter := common.HexToAddress("0x00000000000000000000000000000000000000ea")
-	poolID := common.HexToAddress("0x00000000000000000000000000000000000000f0")
-	tokenIn := common.HexToAddress("0x00000000000000000000000000000000000000f6")
-	tokenOut := common.HexToAddress("0x0000000000000000000000000000000000000017")
+// v4Sign* are the dummy V4 addresses and pool key shared by the two sign
+// guards below; the tests differ only in RPC nonce, swap arguments, and the
+// assertions they pin.
+var (
+	v4SignPoolManager = common.HexToAddress("0x00000000000000000000000000000000000000e8")
+	v4SignQuoter      = common.HexToAddress("0x00000000000000000000000000000000000000e9")
+	v4SignSwapRouter  = common.HexToAddress("0x00000000000000000000000000000000000000ea")
+	v4SignPoolID      = common.HexToAddress("0x00000000000000000000000000000000000000f0")
+	v4SignToken0      = common.HexToAddress("0x00000000000000000000000000000000000000f6")
+	v4SignToken1      = common.HexToAddress("0x0000000000000000000000000000000000000017")
+
+	v4SignPoolKeys = map[common.Address]V4PoolKey{
+		v4SignPoolID: {
+			Currency0:   v4SignToken0,
+			Currency1:   v4SignToken1,
+			Fee:         big.NewInt(3000),
+			TickSpacing: big.NewInt(60),
+			Hooks:       common.Address{},
+		},
+	}
+)
+
+// newV4SignClient builds the scaffolding both sign guards share: a fake RPC
+// with the given nonce, a throwaway signing key, and a Sepolia-configured
+// transactor over the dummy V4 addresses above.
+func newV4SignClient(t *testing.T, nonce uint64) (*V4Client, *executeSwapRPC) {
+	t.Helper()
 
 	rpcAPI := &executeSwapRPC{
 		t:        t,
 		gasLimit: 26000,
-		nonce:    13,
+		nonce:    nonce,
 	}
 	rpcClient := newRPCBackedEthClient(t, rpcAPI)
 
@@ -91,21 +108,19 @@ func TestV4SwapSignExactInputNegated(t *testing.T) {
 		t.Fatalf("generate key: %v", err)
 	}
 
-	poolKeys := map[common.Address]V4PoolKey{
-		poolID: {
-			Currency0:   tokenIn,
-			Currency1:   tokenOut,
-			Fee:         big.NewInt(3000),
-			TickSpacing: big.NewInt(60),
-			Hooks:       common.Address{},
-		},
-	}
-
-	client := NewV4Client(rpcClient, poolManager, quoter, swapRouter, poolKeys)
+	client := NewV4Client(rpcClient, v4SignPoolManager, v4SignQuoter, v4SignSwapRouter, v4SignPoolKeys)
 	client.ConfigureTransactor(privateKey, big.NewInt(11155111))
+	return client, rpcAPI
+}
+
+// TestV4SwapSignExactInputNegated drives ExecuteSwap through the fake RPC and
+// decodes the calldata submitted with eth_estimateGas: amountSpecified must be
+// strictly negative and exactly -amountIn for a positive amountIn.
+func TestV4SwapSignExactInputNegated(t *testing.T) {
+	client, rpcAPI := newV4SignClient(t, 13)
 
 	amountIn := tokenAmount(1)
-	if _, err := client.ExecuteSwap(context.Background(), poolID, tokenIn, amountIn, nil); err != nil {
+	if _, err := client.ExecuteSwap(context.Background(), v4SignPoolID, v4SignToken0, amountIn, nil); err != nil {
 		t.Fatalf("ExecuteSwap() error = %v", err)
 	}
 
@@ -126,42 +141,12 @@ func TestV4SwapSignExactInputNegated(t *testing.T) {
 // signed transaction data instead of the estimateGas payload, and additionally
 // pins the other packed fields so the sign fix cannot damage them.
 func TestV4SwapSignIndependentlyComputed(t *testing.T) {
-	poolManager := common.HexToAddress("0x00000000000000000000000000000000000000e8")
-	quoter := common.HexToAddress("0x00000000000000000000000000000000000000e9")
-	swapRouter := common.HexToAddress("0x00000000000000000000000000000000000000ea")
-	poolID := common.HexToAddress("0x00000000000000000000000000000000000000f0")
-	token0 := common.HexToAddress("0x00000000000000000000000000000000000000f6")
-	token1 := common.HexToAddress("0x0000000000000000000000000000000000000017")
-
-	rpcAPI := &executeSwapRPC{
-		t:        t,
-		gasLimit: 26000,
-		nonce:    17,
-	}
-	rpcClient := newRPCBackedEthClient(t, rpcAPI)
-
-	privateKey, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-
-	poolKeys := map[common.Address]V4PoolKey{
-		poolID: {
-			Currency0:   token0,
-			Currency1:   token1,
-			Fee:         big.NewInt(3000),
-			TickSpacing: big.NewInt(60),
-			Hooks:       common.Address{},
-		},
-	}
-
-	client := NewV4Client(rpcClient, poolManager, quoter, swapRouter, poolKeys)
-	client.ConfigureTransactor(privateKey, big.NewInt(11155111))
+	client, rpcAPI := newV4SignClient(t, 17)
 
 	// tokenIn = currency1, so the swap runs oneForZero (zeroForOne=false).
 	amountIn := big.NewInt(123456789012345678)
 	minAmountOut := big.NewInt(42)
-	if _, err := client.ExecuteSwap(context.Background(), poolID, token1, amountIn, minAmountOut); err != nil {
+	if _, err := client.ExecuteSwap(context.Background(), v4SignPoolID, v4SignToken1, amountIn, minAmountOut); err != nil {
 		t.Fatalf("ExecuteSwap() error = %v", err)
 	}
 

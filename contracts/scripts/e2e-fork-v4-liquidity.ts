@@ -1,11 +1,15 @@
 import { ethers } from "ethers";
 import { artifacts } from "hardhat";
-import type { ChildProcess } from "child_process";
-import { spawn } from "child_process";
-import net from "net";
-import { readFileSync } from "fs";
-import { join } from "path";
 import type { Contract } from "ethers";
+import {
+  fullRangeLiquidity,
+  poolStateBase,
+  readSlot0,
+  slotAt,
+  startAnvilFork,
+  stopAnvil,
+} from "./v4-fork-harness";
+import { TOKENS, checkPool, loadPools, printLiquidityAdded } from "./v4-pools";
 
 // End-to-end fork harness (no real key, no broadcast to Sepolia):
 // spawns a local anvil fork of Sepolia and proves the full V4 liquidity flow
@@ -14,16 +18,12 @@ import type { Contract } from "ethers";
 // ---------------------------------------------------------------------------
 // Fixed addresses / constants
 // ---------------------------------------------------------------------------
-const PUBLIC_RPC = "https://ethereum-sepolia-rpc.publicnode.com";
 const V4_POOL_MANAGER = "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543";
 const V4_QUOTER = "0x61b3f2011a92d183c7dbadbda940a7555ccf9227";
 // EOA holding all Beta tokens — impersonated on the fork
 const TOKEN_OWNER = "0x338cC641Ef5c36B13A5425b25778E802b9cd51d3";
 const TEN_ETH = "0x8ac7230489e80000";
 
-const MIN_SQRT_RATIO = 4295128739n;
-const MAX_SQRT_RATIO = 1461446703485210103287273052203988822378723970342n;
-const Q96 = 1n << 96n;
 const TICK_LOWER = -887220; // full range for tick spacing 60
 const TICK_UPPER = 887220;
 // Draft-era Pool.State layout: {slot0, feeGrowth0, feeGrowth1, liquidity}.
@@ -31,29 +31,11 @@ const TICK_UPPER = 887220;
 const EXPECTED_LIQUIDITY_SLOT_OFFSET = 3;
 const PIN_POOL = "btcUsdt";
 
-// All tokens use 18 decimals
-const TOKENS: Record<string, string> = {
-  BTCB: "0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B",
-  USDTB: "0x921368666E8BeaD92fE8548C1F95004e3f1AF07e",
-  ETHB: "0x6406e1F75E487bDb1bCE15AB5274DAA4c1f9Eb14",
-};
-
-const SYMBOL_BY_ADDRESS: Record<string, string> = Object.fromEntries(
-  Object.entries(TOKENS).map(([sym, addr]) => [addr.toLowerCase(), sym])
-);
-
 // Desired seed amounts per side (mirrors the V2/V3 LIQ_AMOUNTS in deploy-pools.ts)
 const LIQ_AMOUNTS: Record<string, bigint> = {
   BTCB: ethers.parseUnits("0.01", 18),
   ETHB: ethers.parseUnits("0.1", 18),
   USDTB: ethers.parseUnits("2000", 18),
-};
-
-// Fallback pair config for the legacy pools.json shape (poolId strings only)
-const KNOWN_PAIRS: Record<string, [string, string]> = {
-  btcUsdt: ["BTCB", "USDTB"],
-  ethUsdt: ["ETHB", "USDTB"],
-  ethBtc: ["ETHB", "BTCB"],
 };
 
 // ---------------------------------------------------------------------------
@@ -77,290 +59,14 @@ const ERC20_ABI = [
 ];
 
 // ---------------------------------------------------------------------------
-// Types / pool loading (same shapes as seed/verify scripts)
-// ---------------------------------------------------------------------------
-interface PoolKey {
-  currency0: string;
-  currency1: string;
-  fee: number;
-  tickSpacing: number;
-  hooks: string;
-}
-
-interface PoolEntry {
-  name: string;
-  key: PoolKey;
-  poolId: string;
-  symbol0: string;
-  symbol1: string;
-}
-
-function symbolOf(addr: string): string {
-  const sym = SYMBOL_BY_ADDRESS[addr.toLowerCase()];
-  if (!sym) throw new Error(`pools.json references unknown token ${addr}`);
-  return sym;
-}
-
-function derivePoolId(key: PoolKey): string {
-  return ethers.keccak256(
-    ethers.AbiCoder.defaultAbiCoder().encode(
-      ["address", "address", "uint24", "int24", "address"],
-      [key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks]
-    )
-  );
-}
-
-function loadPools(): PoolEntry[] {
-  const poolsPath = join(__dirname, "..", "pools.json");
-  const v4 = JSON.parse(readFileSync(poolsPath, "utf-8")).pools.v4;
-  const entries: PoolEntry[] = [];
-  for (const [name, raw] of Object.entries(v4) as [string, unknown][]) {
-    let key: PoolKey;
-    if (raw && typeof raw === "object") {
-      const e = raw as Record<string, unknown>;
-      key = {
-        currency0: String(e.currency0),
-        currency1: String(e.currency1),
-        fee: Number(e.fee),
-        tickSpacing: Number(e.tick_spacing ?? e.tickSpacing),
-        hooks: e.hooks ? String(e.hooks) : ethers.ZeroAddress,
-      };
-    } else if (typeof raw === "string") {
-      const pair = KNOWN_PAIRS[name];
-      if (!pair) throw new Error(`pools.json v4.${name}: string entry with no known pair config`);
-      const [a, b] = pair.map((sym) => TOKENS[sym]);
-      const [currency0, currency1] =
-        a.toLowerCase() < b.toLowerCase() ? [a, b] : [b, a];
-      key = { currency0, currency1, fee: 3000, tickSpacing: 60, hooks: ethers.ZeroAddress };
-      const derived = derivePoolId(key);
-      if (derived.toLowerCase() !== raw.toLowerCase()) {
-        throw new Error(`pools.json v4.${name}: stored poolId ${raw} != derived ${derived}`);
-      }
-    } else {
-      throw new Error(`pools.json v4.${name}: unrecognized entry`);
-    }
-    entries.push({
-      name,
-      key,
-      poolId: derivePoolId(key),
-      symbol0: symbolOf(key.currency0),
-      symbol1: symbolOf(key.currency1),
-    });
-  }
-  return entries;
-}
-
-// ---------------------------------------------------------------------------
 // Pool state via extsload (draft-era PoolManager has no getters)
 // ---------------------------------------------------------------------------
-function poolStateBase(poolId: string): bigint {
-  return BigInt(
-    ethers.solidityPackedKeccak256(["bytes32", "bytes32"], [poolId, "0x" + "6".padStart(64, "0")])
-  );
-}
-
-function slotAt(base: bigint, offset: number): string {
-  return "0x" + (base + BigInt(offset)).toString(16).padStart(64, "0");
-}
-
-async function readSlot0(pm: Contract, poolId: string): Promise<bigint> {
-  const word = BigInt(await pm.extsload(slotAt(poolStateBase(poolId), 0)));
-  return word & ((1n << 160n) - 1n); // sqrtPriceX96 lives in bits [0:160)
-}
-
 async function readWord(pm: Contract, poolId: string, offset: number): Promise<bigint> {
   return BigInt(await pm.extsload(slotAt(poolStateBase(poolId), offset)));
 }
 
-async function readLiquidity(pm: Contract, poolId: string): Promise<bigint> {
-  return (await readWord(pm, poolId, EXPECTED_LIQUIDITY_SLOT_OFFSET)) & ((1n << 128n) - 1n);
-}
-
-// ---------------------------------------------------------------------------
-// Full-range liquidity math (all BigInt, no floats) — same as seed script
-// ---------------------------------------------------------------------------
-function fullRangeLiquidity(sqrtP: bigint, a0: bigint, a1: bigint): bigint {
-  if (sqrtP <= MIN_SQRT_RATIO || sqrtP >= MAX_SQRT_RATIO) {
-    throw new Error(`sqrtPriceX96 out of range: ${sqrtP}`);
-  }
-  const L0 = (a0 * sqrtP * MAX_SQRT_RATIO) / (Q96 * (MAX_SQRT_RATIO - sqrtP));
-  const L1 = (a1 * Q96) / (sqrtP - MIN_SQRT_RATIO);
-  return L0 < L1 ? L0 : L1;
-}
-
-// ---------------------------------------------------------------------------
-// Per-pool checks: liquidity word > 0 AND quoter succeeds in BOTH directions
-// ---------------------------------------------------------------------------
-async function checkPool(pm: Contract, quoter: Contract, pool: PoolEntry): Promise<string[]> {
-  const failures: string[] = [];
-
-  const liquidity = await readLiquidity(pm, pool.poolId);
-  if (liquidity > 0n) {
-    console.log(`  liquidity=${liquidity} OK`);
-  } else {
-    failures.push("liquidity slot is zero");
-    console.log(`  liquidity=0 FAIL (pool not seeded)`);
-  }
-
-  for (const zeroForOne of [true, false]) {
-    try {
-      const [amountOut] = await quoter.quoteExactInputSingle.staticCall({
-        poolKey: {
-          currency0: pool.key.currency0,
-          currency1: pool.key.currency1,
-          fee: pool.key.fee,
-          tickSpacing: pool.key.tickSpacing,
-          hooks: pool.key.hooks,
-        },
-        zeroForOne,
-        exactAmount: 1000n,
-        hookData: "0x",
-      });
-      if (!(amountOut >= 0n)) {
-        failures.push(`quote zeroForOne=${zeroForOne}: negative amountOut`);
-        console.log(`  quote zeroForOne=${zeroForOne}: FAIL (amountOut=${amountOut})`);
-      } else {
-        console.log(`  quote zeroForOne=${zeroForOne}: amountOut=${amountOut} OK`);
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      failures.push(`quote zeroForOne=${zeroForOne} reverted`);
-      console.log(`  quote zeroForOne=${zeroForOne}: REVERTED (${msg.slice(0, 120)})`);
-    }
-  }
-
-  return failures;
-}
-
-// ---------------------------------------------------------------------------
-// anvil fork process management
-// ---------------------------------------------------------------------------
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address() as net.AddressInfo;
-      const port = addr.port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitRpc(url: string, timeoutMs: number, isDead: () => boolean): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (isDead()) throw new Error("anvil exited before its RPC answered");
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
-      });
-      if (res.ok) {
-        await res.json();
-        return;
-      }
-    } catch {
-      // not up yet
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`anvil RPC at ${url} did not answer within ${timeoutMs}ms`);
-}
-
-async function stopAnvil(anvil: ChildProcess, anvilExited: () => boolean): Promise<void> {
-  if (anvilExited()) {
-    console.log("anvil already stopped");
-    return;
-  }
-  anvil.kill("SIGTERM");
-  await new Promise<void>((resolve) => {
-    const killTimer = setTimeout(() => {
-      try {
-        anvil.kill("SIGKILL");
-      } catch {
-        // already gone
-      }
-      resolve();
-    }, 5000);
-    anvil.on("exit", () => {
-      clearTimeout(killTimer);
-      resolve();
-    });
-  });
-  console.log("anvil stopped");
-}
-
-interface AnvilFork {
-  proc: ChildProcess;
-  rpcUrl: string;
-  isDead: () => boolean;
-  output: () => string;
-}
-
-async function startAnvilFork(): Promise<AnvilFork> {
-  // SEPOLIA_RPC_URL first (matches live-run configuration); the public RPC is
-  // the fallback when the env RPC refuses the fork (e.g. HTTP 429 rate limit)
-  const candidates =
-    process.env.SEPOLIA_RPC_URL && process.env.SEPOLIA_RPC_URL !== PUBLIC_RPC
-      ? [process.env.SEPOLIA_RPC_URL, PUBLIC_RPC]
-      : [PUBLIC_RPC];
-
-  // Log the host only — the env RPC URL can carry an API key
-  const hostOf = (url: string) => {
-    try {
-      return new URL(url).host;
-    } catch {
-      return url;
-    }
-  };
-
-  let lastFailure = "";
-  for (const forkUrl of candidates) {
-    const port = await freePort();
-    const rpcUrl = `http://127.0.0.1:${port}`;
-    console.log(`Forking ${hostOf(forkUrl)} with anvil on port ${port}...`);
-
-    let output = "";
-    let dead = false;
-    const track = (d: Buffer) => {
-      output += d.toString();
-      if (output.length > 4000) output = output.slice(-4000);
-    };
-    // Pin the fork to a pre-seed block so the red control (verification must
-    // fail before seeding) stays reproducible now that the live pools are
-    // seeded: forking latest state would inherit non-zero liquidity. First
-    // live seeding tx landed at block 11933765 (issue #16, 2026-10-17).
-    const proc = spawn("anvil", ["--fork-url", forkUrl, "--fork-block-number", "11933764", "--port", String(port), "--quiet"], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    proc.stdout?.on("data", track);
-    proc.stderr?.on("data", track);
-    proc.on("exit", () => {
-      dead = true;
-    });
-    proc.on("error", (err) => {
-      dead = true;
-      output += `\nspawn error: ${err.message}`;
-    });
-
-    const fork: AnvilFork = { proc, rpcUrl, isDead: () => dead, output: () => output };
-    try {
-      await waitRpc(rpcUrl, 120_000, fork.isDead);
-      return fork;
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.log(`anvil fork from ${hostOf(forkUrl)} failed (${msg}); output tail:\n${output.trim()}`);
-      await stopAnvil(proc, () => dead);
-      lastFailure = `${hostOf(forkUrl)}: ${msg}`;
-    }
-  }
-  throw new Error(`could not start an anvil fork from any RPC (last failure: ${lastFailure})`);
-}
-
 async function main() {
-  const anvil = await startAnvilFork();
+  const anvil = await startAnvilFork({ forkBlockNumber: 11933764 });
   const rpcUrl = anvil.rpcUrl;
   const anvilOutput = anvil.output;
   const anvilExited = anvil.isDead;
@@ -451,19 +157,7 @@ async function main() {
       const receipt = await tx.wait();
       submittedLiquidity[pool.name] = liquidityToAdd;
       console.log(`  Seeded. Tx: ${receipt.hash}`);
-      for (const log of receipt.logs) {
-        if (log.address.toLowerCase() !== routerAddr.toLowerCase()) continue;
-        try {
-          const parsed = router.interface.parseLog({ topics: [...log.topics], data: log.data });
-          if (parsed && parsed.name === "LiquidityAdded") {
-            console.log(
-              `  LiquidityAdded: liquidity=${parsed.args.liquidity} delta=${parsed.args.delta}`
-            );
-          }
-        } catch {
-          // not a router event
-        }
-      }
+      printLiquidityAdded(receipt, router, routerAddr);
     }
 
     // PIN THE OFFSET: scan pool-state words base+0..base+5 for the submitted L
