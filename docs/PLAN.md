@@ -102,7 +102,7 @@ Wave 2 两个分支已完成并合入 main：
 - `internal/monitor/derived.go` + `derived_test.go` — 派生价格计算，运行时检测 token0/token1 排序（M3）
 - `internal/monitor/snapshot.go` + `snapshot_test.go` — 每区块 5 池子 price_snapshots 写入（M3）
 - `internal/executor/direction.go` + `direction_test.go` — 修正方向判定（M4）
-- `internal/executor/search.go` + `search_test.go` — argmin 二分搜索最优 amount，含全亏场景（M4）
+- `internal/executor/search.go` + `search_test.go` — 1e12 wei 起步倍增+二分搜索最优 amount（M4 起，#34 改）
 - `internal/executor/limit.go` + `limit_test.go` — sqrtPriceLimitX96 硬止损计算（M4）
 - `internal/executor/submit.go` + `submit_test.go` — nonce chan 串行交易提交 + 固定 gas（M4）
 - `internal/keeper/keeper.go` — 主循环整合：WS newHeads → 并行检查 5 池子 → 快照 → 修正（M3+M4）
