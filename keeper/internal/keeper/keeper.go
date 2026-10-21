@@ -47,7 +47,6 @@ type Keeper struct {
 
 	consecutiveFailures int
 	v4QuoteFailures     map[string]int
-	invertedWarned      map[string]bool
 	mu                  sync.Mutex
 }
 
@@ -316,8 +315,8 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 			// BTC-per-ETH target mismatches units and used to invert the
 			// correction direction so no candidate could ever land (issue #34).
 			// Fully repairing an inverted pool needs a deploy-side re-seed.
-			if ratio := chainPrice / derivedPrice; ratio > 10 || ratio < 0.1 {
-				k.warnInvertedOnce(pool, chainPrice, derivedPrice, ratio)
+			if inverted, ratio := monitor.PriceInversion(chainPrice, derivedPrice); inverted {
+				monitor.WarnInvertedOnce(pool.Pair, pool.Address, string(pool.Version), chainPrice, derivedPrice, ratio)
 			}
 			log.Printf("deviation debug: pair=%s version=%s isDerived=true ethUSDT=%.2f btcUSDT=%.2f derivedRef=%.10f chainPrice=%.10f deviation=%.6f%%",
 				pool.Pair, pool.Version, binancePrices["ETHUSDT"], binancePrices["BTCUSDT"], derivedPrice, chainPrice, deviation*100)
@@ -568,25 +567,6 @@ func (k *Keeper) noteV4QuoteFailure(ctx context.Context, pool PoolEntry) {
 	if liquidity == nil || liquidity.Sign() == 0 {
 		log.Printf("ERROR: v4 pool %s (%s) has zero liquidity; seed it before running the keeper (issue #16)", pool.Address, pool.Pair)
 	}
-}
-
-// warnInvertedOnce logs the price-inversion WARN only once per pool per run:
-// an inverted pool stays inverted until it is re-seeded, so repeating the
-// warning every block would bury everything else in the log.
-func (k *Keeper) warnInvertedOnce(pool PoolEntry, chainPrice, derivedPrice, ratio float64) {
-	k.mu.Lock()
-	if k.invertedWarned == nil {
-		k.invertedWarned = make(map[string]bool)
-	}
-	if k.invertedWarned[pool.Address] {
-		k.mu.Unlock()
-		return
-	}
-	k.invertedWarned[pool.Address] = true
-	k.mu.Unlock()
-
-	log.Printf("WARN: pool %s (%s v%s) is price-inverted (chain %.6f vs derived %.6f, ratio %.1f); the raw deviation drives correction direction, but keeper swaps cannot fully repair the pool — re-seed it",
-		pool.Pair, pool.Address, pool.Version, chainPrice, derivedPrice, ratio)
 }
 
 func computeReserveLimit(pp *chain.PoolPrice, tokenIn common.Address, pool PoolEntry) *big.Int {
