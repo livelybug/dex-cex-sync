@@ -110,7 +110,7 @@ export const SEPOLIA_CHAIN_ID_HEX = '0xaa36a7'
 export const SEPOLIA_NETWORK = {
   chainId: SEPOLIA_CHAIN_ID_HEX,
   chainName: 'Sepolia Testnet',
-  rpcUrls: ['https://sepolia.infura.io/v3/'],
+  rpcUrls: ['https://ethereum-sepolia-rpc.publicnode.com'],
   blockExplorerUrls: ['https://sepolia.etherscan.io'],
   nativeCurrency: {
     name: 'Sepolia Ether',

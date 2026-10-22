@@ -338,3 +338,102 @@ V4:
 Keeper:
   Address  0x338cC641Ef5c36B13A5425b25778E802b9cd51d3
 ```
+
+## 11. Deploy Keeper to Cloudflare Containers
+
+Always-awake hosted keeper at `https://dex-keeper.livelybug.workers.dev`. Requires the Workers Paid plan (Containers have no free tier), `npx wrangler login`, and a running Docker daemon (wrangler builds the keeper image locally).
+
+```bash
+cd cloudflare
+npm install
+npx wrangler deploy   # one command: builds ../keeper/Dockerfile, pushes the image, deploys the Worker
+```
+
+First deploy only — set the three Worker secrets (values from `deploy/.env`), then hit the URL once so the container starts with them:
+
+```bash
+printf '%s' "$PRIVATE_KEY"      | npx wrangler secret put PRIVATE_KEY
+printf '%s' "$SEPOLIA_RPC_URL"  | npx wrangler secret put SEPOLIA_RPC_URL
+printf '%s' "$SEPOLIA_WS_URL"   | npx wrangler secret put SEPOLIA_WS_URL
+curl https://dex-keeper.livelybug.workers.dev/api/keeper-status
+```
+
+How it works:
+
+- `cloudflare/src/index.ts` proxies every request to the single container instance (`max_instances: 1`; the keeper holds a private key and must never run twice) and overrides `onActivityExpired()` so the container never sleeps — the keeper's outbound WebSocket does not count as inbound activity.
+- The Worker secrets are passed into the container as env vars and override the baked `deploy/config.json` (same precedence as docker-compose).
+- `deploy/config.json` + `deploy/contracts.json` are baked into the image (`keeper/Dockerfile`); the local docker-compose flow still volume-mounts its own copies over them.
+- SQLite lives on the container's ephemeral disk (`/data/keeper.db`); Cloudflare Containers have no volumes. Data persists while the instance runs and resets on image redeploy or host migration (accepted tradeoff, 2026-10-13).
+
+Managing the deployed container — `deploy/cloudflare-keeper.sh`:
+
+| Command | Action |
+|---------|--------|
+| `./deploy/cloudflare-keeper.sh status` | Show container app + instance state and the live `/api/keeper-status` output (probes the API only when an instance is running — status never wakes a stopped container) |
+| `./deploy/cloudflare-keeper.sh stop` | Stop the running instance via the authenticated `/admin/stop` endpoint — the container application stays deployed |
+| `./deploy/cloudflare-keeper.sh start` | Wake the container (any request auto-starts it) and wait until the keeper answers |
+| `./deploy/cloudflare-keeper.sh restart` | stop + start |
+
+`stop` authenticates with the `ADMIN_TOKEN` Worker secret, read from `deploy/.env` (or the `ADMIN_TOKEN` environment variable); set it once with `openssl rand -hex 32` and `wrangler secret put ADMIN_TOKEN`. `status` needs `npx wrangler login`. Stop/start needs no Docker or image rebuild, but every stop→start cycle resets SQLite history (ephemeral disk, see above); Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15). Note: Durable Objects keep running old class code until restarted, so a shim code change only takes effect after a container restart (stop, then start).
+
+Rotating `ADMIN_TOKEN` — Cloudflare secrets are write-only (the dashboard/API never shows them back), so `deploy/.env` is the only readable copy:
+
+```bash
+openssl rand -hex 32                          # new token
+# 1. replace the ADMIN_TOKEN= line in deploy/.env with it
+# 2. update the Worker secret:
+cd cloudflare && npx wrangler secret put ADMIN_TOKEN   # paste when prompted
+```
+
+The live Durable Object pins the Worker version — and its secrets — that it started with, so the new token only takes effect after a container restart (`./deploy/cloudflare-keeper.sh restart`); until then the old token still works.
+
+---
+
+## 12. Deploy UI to Cloudflare (Workers static assets)
+
+The UI is hosted as a Worker with static assets at `https://dex-cex-sync.livelybug.workers.dev` — the same `*.livelybug.workers.dev` zone as the keeper. It was created through the dashboard's Git-connected flow (Workers & Pages → Create → import `livelybug/dex-cex-sync`, building `ui/` with `npm run build`), not as a classic Pages project: the flow lands on Workers static assets, Cloudflare's current static-hosting path, so there is no pages.dev URL (deliberate, 2026-10-13). Every push to `main` triggers a rebuild. Build settings and variables live in the dashboard (Worker → dex-cex-sync → Settings → Build):
+
+| Variable | Value | Why |
+|----------|-------|-----|
+| `VITE_KEEPER_API_URL` | `https://dex-keeper.livelybug.workers.dev` | Baked into the bundle at build time ([keeper.ts:62](ui/src/api/keeper.ts#L62)); without it the UI calls `localhost:8080` |
+
+Setting or changing `VITE_KEEPER_API_URL` — it is a **build-time** variable: Vite bakes the value into the JS bundle during `npm run build`, so changing it always requires a rebuild+redeploy; editing the deployed Worker alone does nothing.
+
+- **Cloudflare Git builds:** dashboard → Worker `dex-cex-sync` → Settings → Build → Variables → set `VITE_KEEPER_API_URL` = `https://dex-keeper.livelybug.workers.dev`, then rebuild (push to `main`, or run `./deploy/cloudflare-ui.sh`).
+- **Manual build from `ui/`:** `VITE_KEEPER_API_URL=https://dex-keeper.livelybug.workers.dev npm run build`
+- **Unset (local dev, §10):** the UI falls back to `http://localhost:8080`.
+
+The keeper answers cross-origin with `CORS: *` ([api.go:73](keeper/internal/api/api.go#L73)), so the browser on the workers.dev origin calls the keeper API directly. Verify a deployment:
+
+```bash
+curl -sI https://dex-cex-sync.livelybug.workers.dev/    # 200 → UI is up
+```
+
+To confirm the build variable is baked in, fetch the page's `/assets/index-*.js` bundle and grep it for `dex-keeper.livelybug.workers.dev` (a miss means the UI will call `localhost:8080` instead).
+
+Manual redeploy — `deploy/cloudflare-ui.sh`:
+
+```bash
+./deploy/cloudflare-ui.sh
+```
+
+Builds `ui/` with `VITE_KEEPER_API_URL` baked in, deploys via `npx wrangler deploy` (`ui/wrangler.jsonc`, static assets only), then verifies the served bundle — keeper URL present, no `localhost:8080` fallback — retrying up to 30 s while the fresh version propagates (a new version can 404 briefly at the edge). Needs `npx wrangler login`; no Docker (no image build, unlike the keeper §11). Pushes to `main` normally redeploy via the Git-connected build — the script is the escape hatch.
+
+---
+
+## 13 Re-deploy to Cloudflare after Unscribe
+
+Short answer: **yes, everything comes back after resubscribing — but with one correction and one command distinction.**
+
+**The correction:** `deploy/cloudflare-keeper.sh` doesn't *deploy* anything — it only manages an already-deployed container (`status`/`stop`/`start`/`restart`). The command that recreates the deployment is `cd cloudflare && npx wrangler deploy` (DEPLOYMENT.md §11). After a months-long gap, that's the one you'd run first.
+
+So the full recovery runbook after resubscribing is:
+
+```bash
+colima start --vz-rosetta        # Docker daemon (wrangler builds the keeper image locally)
+cd cloudflare && npx wrangler deploy
+npx wrangler secret list         # confirm the 4 secrets; re-set any missing from deploy/.env
+./deploy/cloudflare-keeper.sh start   # or just curl the keeper-status URL
+```
+
+Then `cloudflare-keeper.sh` works exactly as before. The only things truly lost are the SQLite price history (gone either way) and any minutes the plan was inactive.

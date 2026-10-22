@@ -31,6 +31,9 @@ dex-cex-sync/
 
 ## Agent skills
 
+### Deploy
+If questions on Cloudflare deployment command wrangler, use MCP context7 to check.
+
 ### Issue tracker
 
 Issues are tracked as GitHub Issues (via `gh`). See `docs/agents/issue-tracker.md`.
