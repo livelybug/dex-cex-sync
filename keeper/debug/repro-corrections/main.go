@@ -126,6 +126,15 @@ func main() {
 
 		deviation := monitor.CalculateDeviation(chainPrice, refPrice)
 		fmt.Printf("  chain=%.8f ref=%.8f deviation=%.4f%%", chainPrice, refPrice, deviation*100)
+		// Mirror keeper.go: a price-inverted derived pool keeps its raw
+		// quote-per-base deviation to drive direction; the old
+		// opposite-orientation flip mismatched units and picked the wrong
+		// direction (issue #34).
+		if p.derived {
+			if ratio := chainPrice / refPrice; ratio > 10 || ratio < 0.1 {
+				fmt.Printf("\n  price-inverted pool: ratio=%.1f → keeping raw deviation to drive direction (keeper swaps cannot fully repair the pool)", ratio)
+			}
+		}
 		if !monitor.IsOverThreshold(deviation) {
 			fmt.Printf(" → within ±1%%, keeper would skip\n")
 			continue
@@ -152,9 +161,10 @@ func main() {
 			fmt.Printf("  SearchOptimalAmount FAILED: %v\n", err)
 			fmt.Printf("  ⇒ keeper logs WARN and continues: NO CORRECTION\n")
 			red = true
-			continue
+		} else {
+			fmt.Printf("  SearchOptimalAmount ok: amountIn=%s\n", result.AmountIn.String())
 		}
-		fmt.Printf("  SearchOptimalAmount ok: amountIn=%s\n", result.AmountIn.String())
+		dumpQuoteCurve(ctx, p, refPrice)
 	}
 
 	if red {
@@ -162,6 +172,56 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println("\nVERDICT: GREEN — all pools over threshold yield correction candidates")
+}
+
+// dumpQuoteCurve prints the quoter curve for BOTH directions at a fixed
+// geometric ladder (1e13 … 1e21 raw units), independent of the keeper's
+// 1e18-floor ladder, so the failure shape is visible:
+//   - monotone away from target  → wrong direction picked
+//   - target window skipped between rungs → ladder granularity
+//   - output pinned at ~pool contents   → pool drained, quote saturates
+func dumpQuoteCurve(ctx context.Context, p poolCase, target float64) {
+	for _, dir := range []struct {
+		token common.Address
+		sell  bool
+		name  string
+	}{
+		{p.base, true, "sell-base"},
+		{p.quote, false, "buy-base"},
+	} {
+		fmt.Printf("  %s %s quote curve (target=%.8f):\n", p.name, dir.name, target)
+		amt := big.NewInt(1e13)
+		for step := 0; step < 16; step++ {
+			quote, err := p.client.QuoteSwap(ctx, p.address, dir.token, amt)
+			if err != nil {
+				fmt.Printf("    amt=%-24s QUOTE FAILED: %v\n", amt.String(), err)
+			} else {
+				num, den := quote.AmountOut, quote.AmountIn
+				if !dir.sell {
+					num, den = quote.AmountIn, quote.AmountOut
+				}
+				if den.Sign() == 0 {
+					fmt.Printf("    amt=%-24s out=%-24s (zero out)\n", amt.String(), quote.AmountOut.String())
+				} else {
+					price, _ := new(big.Float).Quo(new(big.Float).SetInt(num), new(big.Float).SetInt(den)).Float64()
+					dev := (price - target) / target
+					mark := ""
+					if abs64(dev) <= 0.01 {
+						mark = "  ← WITHIN ±1%"
+					}
+					fmt.Printf("    amt=%-24s out=%-24s effPrice=%.8f dev=%+9.4f%%%s\n", amt.String(), quote.AmountOut.String(), price, dev*100, mark)
+				}
+			}
+			amt = new(big.Int).Mul(amt, big.NewInt(4))
+		}
+	}
+}
+
+func abs64(x float64) float64 {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
 
 func poolPriceToFloat(pp *chain.PoolPrice, base common.Address) float64 {

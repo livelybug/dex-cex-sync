@@ -307,19 +307,16 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 				continue
 			}
 			deviation = monitor.CalculateDeviation(chainPrice, derivedPrice)
-			// If the deployed pool was initialized with inverted price direction
-			// (e.g. deploy-v4.ts used ethPrice/btcPrice instead of btcPrice/ethPrice),
-			// chainPrice will be the inverse. Detect ratio >10x divergence and
-			// use the opposite PriceXPerY direction.
-			if ratio := chainPrice / derivedPrice; ratio > 10 || ratio < 0.1 {
-				log.Printf("inverted pool detected: pair=%s ratio=%.2f, trying opposite price direction", pool.Pair, ratio)
-				if pp.Token0 == pool.BaseToken {
-					chainPrice, _ = pp.Price1Per0.Float64()
-				} else {
-					chainPrice, _ = pp.Price0Per1.Float64()
-				}
-				deviation = monitor.CalculateDeviation(chainPrice, derivedPrice)
-				log.Printf("adjusted chainPrice=%.6f deviation=%.6f%%", chainPrice, deviation*100)
+			// A pool seeded with an inverted price (v4 eth_btc: in-pool 1 ETH =
+			// 35.3 BTC vs derived ≈ 0.0295 BTC/ETH) shows up as a huge but
+			// correctly-signed quote-per-base deviation: the raw deviation
+			// already says "sell the overpriced base". Do NOT flip the price
+			// orientation here — the flipped ETH-per-BTC compared against the
+			// BTC-per-ETH target mismatches units and used to invert the
+			// correction direction so no candidate could ever land (issue #34).
+			// Fully repairing an inverted pool needs a deploy-side re-seed.
+			if inverted, ratio := monitor.PriceInversion(chainPrice, derivedPrice); inverted {
+				monitor.WarnInvertedOnce(pool.Pair, pool.Address, string(pool.Version), chainPrice, derivedPrice, ratio)
 			}
 			log.Printf("deviation debug: pair=%s version=%s isDerived=true ethUSDT=%.2f btcUSDT=%.2f derivedRef=%.10f chainPrice=%.10f deviation=%.6f%%",
 				pool.Pair, pool.Version, binancePrices["ETHUSDT"], binancePrices["BTCUSDT"], derivedPrice, chainPrice, deviation*100)

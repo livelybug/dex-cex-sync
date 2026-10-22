@@ -1,7 +1,13 @@
 # Bug: Keeper corrections not firing despite deviations exceeding ±1% threshold
 
 - **Date observed**: 2026-10-13
-- **Status**: Diagnosed (2026-10-14) — root cause found, see [issue #15](https://github.com/livelybug/dex-cex-sync/issues/15)
+- **Status**: Fixed (2026-10-21, #34) — re-opened earlier that day with two new root causes (below);
+  fixed by the 1e12-wei bracket+bisect search and by dropping the inverted-pool flip.
+  Verified live: repro harness prints VERDICT: GREEN, a keeper run submits corrections for all
+  four v3/v4 pools (eth_btc sell-side) with zero `search optimal amount` WARNs. After that
+  sell drains the tiny eth_btc pool it swings to the opposite extreme (−99.9%), where no
+  swap can land ±1% until the pool is re-seeded — the new error message says exactly that
+  (quotes landing outside the window); the re-seed is ticket #35.
 - **Environment**: Local keeper (Sepolia), started via `scripts/start-local.sh`, API on `:8080`
 
 ## Symptom
@@ -94,6 +100,61 @@ Repro harness: `keeper/debug/repro-corrections/` — `go run ./debug/repro-corre
 from `keeper/` with `../deploy/.env` sourced; quoter overrides via
 `REPRO_V3_QUOTER` / `REPRO_V4_QUOTER`; deterministic buy/sell proof via
 `go test ./debug/repro-corrections -run 'TestRepro_Buy|TestControl' -v`.
+
+## Re-opening (2026-10-21) — same WARN, new root causes
+
+After the #15 fixes and the issue #16 seeding, the keeper WARNs again, now with a
+telltale difference: **quotes succeed** (`0 of 20 quotes failed`, not all failing):
+
+```
+WARN: search optimal amount for eth_btc: no swap amount found that brings price within ±1% of target 0.029256 (0 of 20 quotes failed)
+WARN: search optimal amount for eth_usdt: no swap amount found that brings price within ±1% of target 2385.620000 (0 of 9 quotes failed)
+```
+
+Reproduced RED with the same harness (which prints a quote curve for both
+directions; at diagnosis time it mirrored the keeper's flip — the fix below
+removes the flip from both the keeper and the harness):
+
+```bash
+cd keeper && set -a && source ../deploy/.env && set +a && go run ./debug/repro-corrections
+# → v4 eth_btc: SearchOptimalAmount FAILED: … (0 of 20 quotes failed) → VERDICT: RED
+```
+
+Two stacked root causes, both confirmed against live pool state:
+
+1. **Search ladder floor = 1 whole token** (`executor/search.go`, `unit := big.NewInt(1e18)`,
+   doubling ladder). The V4 pools are toy-sized — seeded with 0.01 BTC / 0.1 ETH /
+   2000 USDT (`contracts/scripts/seed-v4-liquidity.ts`), i.e. ~0.01 BTC, ~236 USDT
+   and ~811 USDT of actual depth at pool prices. The measured ±1% windows sit at
+   1e13–1e17 wei (e.g. eth_usdt sell side: ~1.2e14–1.8e15; eth_btc sell side:
+   ~1.6e17–6.6e17) — **below the first rung**. The first candidate (1e18 = 1 whole
+   token) already exceeds the pool several times over, drains it, and every larger
+   rung is worse. Explains the eth_usdt WARN (its 9 rungs = 1e18…2.56e20).
+   Fix direction: start the ladder far below (bracket from ~1e12 or
+   `reserveLimit >> k`), then binary-refine between the rungs that bracket the
+   window instead of stepping by 1e18.
+
+2. **The inverted-pool flip picks the wrong direction for v4 eth_btc**
+   (`keeper/internal/keeper/keeper.go`, ratio > 10 heuristic). The eth_btc pool was
+   initialized with the price inverted (in-pool 1 ETH = 35.3 BTC vs market 0.0295).
+   `poolPriceToFloat` already returns the unit-correct quote-per-base (35.3 BTC/ETH)
+   for comparison against the derived target (0.0295 BTC/ETH) — a valid, just huge,
+   deviation whose sign correctly says "sell ETH". The flip replaces chainPrice with
+   `price0Per1` (**ETH-per-BTC**, 0.0283) and compares it against the derived target
+   (**BTC-per-ETH**, 0.0295) — mismatched units that only look close by coincidence —
+   yielding −3.9% → *buy* ETH. The measured buy curve runs monotonically AWAY from the
+   target (+120000% and worse), so no amount can ever land: eth_btc warns every block
+   (its 20 rungs = 1e18…5.24e20).
+   Fix direction: drop the flip and let the raw quote-per-base deviation drive
+   `DetermineDirection` (sell base when the pool overprices base); optionally warn
+   once that the pool itself is price-inverted — it cannot be fully corrected by
+   keeper swaps and deserves a deploy-side repair (re-seed or rebalancing swap).
+
+Side finding: the draft-era V4 quoter does **not revert** when a swap exceeds the
+pool's liquidity — it returns roughly the pool's entire contents (sell curve output
+pins at 0.00999 BTC = the whole BTC side). That is why the error says `0 of N quotes
+failed` while every quote is useless, and why the `failures` counter in
+`SearchOptimalAmount`'s error message is misleading here.
 
 
 ---
