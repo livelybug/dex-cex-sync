@@ -46,7 +46,18 @@ func (q *cpQuoter) QuoteSwap(_ context.Context, _ common.Address, tokenIn common
 		x, y, tokenOut = q.reserveBase, q.reserveQuote, mockQuote
 	}
 	out := new(big.Int).Div(new(big.Int).Mul(y, amountIn), new(big.Int).Add(x, amountIn))
-	return &chain.SwapQuote{AmountIn: amountIn, AmountOut: out, TokenIn: tokenIn, TokenOut: tokenOut}, nil
+	// Post-swap marginal price, out-token per in-token = reserveOut'/reserveIn'
+	// (for constant product xy/(x+amountIn)², i.e. exactly where the pool lands).
+	postIn := new(big.Int).Add(x, amountIn)
+	postOut := new(big.Int).Sub(y, out)
+	marginal := new(big.Float).Quo(
+		new(big.Float).SetInt(postOut),
+		new(big.Float).SetInt(postIn),
+	)
+	return &chain.SwapQuote{
+		AmountIn: amountIn, AmountOut: out, TokenIn: tokenIn, TokenOut: tokenOut,
+		MarginalPriceOutPerIn: marginal,
+	}, nil
 }
 
 func TestSearchOptimalAmountBuyBaseFindsCandidate(t *testing.T) {

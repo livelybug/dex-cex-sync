@@ -18,11 +18,12 @@ import (
 // shape of the seeded V4 pools (issue #34).
 //
 // Reserves: 0.05 base + 4300 quote → marginal price 86000 vs target 83333
-// (+3.2%, sell side). Selling a base tokens moves the average execution price
-// y/(x+a) = 4300/(0.05+a), which enters the ±1% window [82499.67, 84166.33]
-// for a ∈ [1.084e15, 2.121e15] wei (constant-product closed form), i.e.
-// ~0.001–0.002 tokens. A ladder floored at 1e18 never samples inside that
-// window: one whole token already overshoots to −95% deviation.
+// (+3.2%, sell side). The acceptance criterion is the post-swap marginal price
+// 86000·(x/(x+a))² (issue #37), which crosses the target at a ≈ 7.94e14 wei
+// and enters the ±1% window [82499.67, 84166.33] for a ∈ [5.42e14, 1.05e15]
+// wei (constant-product closed form), i.e. ~0.0005–0.001 tokens. A ladder
+// floored at 1e18 never samples inside that window: one whole token already
+// overshoots to −95% deviation.
 func TestSearchOptimalAmountFindsSubTokenWindow(t *testing.T) {
 	quoter := &cpQuoter{
 		reserveBase:  new(big.Int).Mul(big.NewInt(5), big.NewInt(1e16)),   // 0.05 tokens
@@ -40,7 +41,7 @@ func TestSearchOptimalAmountFindsSubTokenWindow(t *testing.T) {
 	if result == nil || result.AmountIn.Sign() <= 0 {
 		t.Fatalf("expected positive amountIn, got %+v", result)
 	}
-	lo, hi := big.NewInt(1e15), big.NewInt(2.2e15)
+	lo, hi := big.NewInt(5e14), big.NewInt(1.1e15)
 	if result.AmountIn.Cmp(lo) < 0 || result.AmountIn.Cmp(hi) > 0 {
 		t.Errorf("amountIn = %s wei, want within the ±1%% window [%s, %s]", result.AmountIn, lo, hi)
 	}
