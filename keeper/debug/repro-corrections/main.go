@@ -155,7 +155,7 @@ func main() {
 				outPerIn, outPerIn, 1/outPerIn)
 		}
 
-		reserveLimit := computeReserveLimit(pp, tokenIn, p)
+		reserveLimit := poolDepthLimit(ctx, p, pp, tokenIn)
 		result, err := executor.SearchOptimalAmount(ctx, p.client, p.address, tokenIn, isSellBase, refPrice, reserveLimit, executor.DefaultSearchConfig())
 		if err != nil {
 			fmt.Printf("  SearchOptimalAmount FAILED: %v\n", err)
@@ -233,19 +233,37 @@ func poolPriceToFloat(pp *chain.PoolPrice, base common.Address) float64 {
 	return f
 }
 
-// computeReserveLimit mirrors keeper.computeReserveLimit.
-func computeReserveLimit(pp *chain.PoolPrice, tokenIn common.Address, p poolCase) *big.Int {
-	quoteLimit := new(big.Int).Mul(big.NewInt(1_000_000), big.NewInt(1e18))
-	if tokenIn == p.quote {
-		return quoteLimit
-	}
-	price := poolPriceToFloat(pp, p.base)
-	if price <= 0 {
+// poolDepthLimit mirrors keeper.poolDepthLimit + keeper.computeReserveLimit
+// (issue #38): SearchConfig.ReserveLimitFraction of the input side's live
+// reserve, read through the client's ReserveReader capability. Zero means no
+// correction — the search rejects a non-positive limit.
+func poolDepthLimit(ctx context.Context, p poolCase, pp *chain.PoolPrice, tokenIn common.Address) *big.Int {
+	reader, ok := p.client.(chain.ReserveReader)
+	if !ok {
+		fmt.Printf("  client lacks ReserveReader: no depth cap → NO CORRECTION\n")
 		return big.NewInt(0)
 	}
-	limitFloat := new(big.Float).Quo(new(big.Float).SetInt(quoteLimit), big.NewFloat(price))
-	limitInt, _ := limitFloat.Int(nil)
-	return limitInt
+	reserves, err := reader.GetReserves(ctx, p.address)
+	if err != nil {
+		fmt.Printf("  GetReserves FAILED: %v → NO CORRECTION\n", err)
+		return big.NewInt(0)
+	}
+	var reserveIn *big.Int
+	switch tokenIn {
+	case pp.Token0:
+		reserveIn = reserves.Reserve0
+	case pp.Token1:
+		reserveIn = reserves.Reserve1
+	default:
+		fmt.Printf("  tokenIn %s is not a pool side: NO CORRECTION\n", tokenIn.Hex())
+		return big.NewInt(0)
+	}
+	fraction := executor.DefaultSearchConfig().ReserveLimitFraction
+	rat := new(big.Rat).SetFloat64(fraction)
+	limit := new(big.Int).Mul(reserveIn, rat.Num())
+	limit.Div(limit, rat.Denom())
+	fmt.Printf("  depth cap: input-side reserve=%s fraction=%g → limit=%s\n", reserveIn, fraction, limit)
+	return limit
 }
 
 func label(token common.Address, p poolCase) string {
