@@ -80,7 +80,10 @@ func packQuoterV2Return(t *testing.T, amountOut, sqrtPriceX96After *big.Int, tic
 	return ret
 }
 
-func newV3QuoteRPCClient(t *testing.T, api *v3QuoteRPC) *ethclient.Client {
+// newQuoteTestClient serves api as an "eth" JSON-RPC service over an
+// in-process HTTP server and returns a dialed ethclient; the server and the
+// client are closed by t.Cleanup. Shared by the v3 and v4 marginal tests.
+func newQuoteTestClient(t *testing.T, api any) *ethclient.Client {
 	t.Helper()
 
 	server := rpc.NewServer()
@@ -122,7 +125,7 @@ func TestV3QuoteSwapMarginalPriceFromSqrtPriceAfter(t *testing.T) {
 		ticksCrossed: 2,
 		gasEstimate:  big.NewInt(150000),
 	}
-	client := NewV3Client(newV3QuoteRPCClient(t, rpcAPI), common.Address{}, quoter, common.Address{})
+	client := NewV3Client(newQuoteTestClient(t, rpcAPI), common.Address{}, quoter, common.Address{})
 
 	// Expected prices computed independently from sqrtAfter:
 	// (sqrtAfter / 2^96)^2 is token1-per-token0.

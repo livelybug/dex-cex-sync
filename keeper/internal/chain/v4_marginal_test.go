@@ -9,14 +9,11 @@ import (
 	"context"
 	"fmt"
 	"math/big"
-	"net/http/httptest"
 	"reflect"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/rpc"
 )
 
 // v4QuoteCall is one recorded quoteExactInputSingle eth_call.
@@ -126,64 +123,58 @@ func sameV4PoolKey(a, b V4PoolKey) bool {
 		a.Hooks == b.Hooks
 }
 
-// newV4QuoteEthClient mirrors newExtsloadEthClient (v4_liquidity_test.go) for
-// the quoter fake.
-func newV4QuoteEthClient(t *testing.T, api *v4QuoteRPC) *ethclient.Client {
-	t.Helper()
+// marginalProbeFixture is the shared setup of the two QuoteSwap marginal
+// tests: fake contract addresses, one pool key, and constant-product reserves.
+type marginalProbeFixture struct {
+	poolManager, quoter, swapRouter, poolID common.Address
+	tokenIn                                 common.Address
+	poolKey                                 V4PoolKey
+	x, y, X                                 *big.Int
+}
 
-	server := rpc.NewServer()
-	if err := server.RegisterName("eth", api); err != nil {
-		t.Fatalf("register rpc service: %v", err)
+// newMarginalProbeFixture builds the fixture: tokenIn is currency0, its
+// counterparty currency1; reserves x (in) = 2^60 wei, y (out) = 2^80 wei,
+// swap size X = 2^56 wei (~incident scale, X ≈ x/16).
+func newMarginalProbeFixture() marginalProbeFixture {
+	tokenIn := common.HexToAddress("0x00000000000000000000000000000000000000f6")  // currency0
+	tokenOut := common.HexToAddress("0x0000000000000000000000000000000000000017") // currency1
+	return marginalProbeFixture{
+		poolManager: common.HexToAddress("0x00000000000000000000000000000000000000e8"),
+		quoter:      common.HexToAddress("0x00000000000000000000000000000000000000e9"),
+		swapRouter:  common.HexToAddress("0x00000000000000000000000000000000000000ea"),
+		poolID:      common.HexToAddress("0x00000000000000000000000000000000000000f0"),
+		tokenIn:     tokenIn,
+		poolKey: V4PoolKey{
+			Currency0:   tokenIn,
+			Currency1:   tokenOut,
+			Fee:         big.NewInt(3000),
+			TickSpacing: big.NewInt(60),
+			Hooks:       common.Address{},
+		},
+		x: new(big.Int).Lsh(big.NewInt(1), 60),
+		y: new(big.Int).Lsh(big.NewInt(1), 80),
+		X: new(big.Int).Lsh(big.NewInt(1), 56),
 	}
-
-	httpServer := httptest.NewServer(server)
-	t.Cleanup(httpServer.Close)
-
-	client, err := ethclient.Dial(httpServer.URL)
-	if err != nil {
-		t.Fatalf("dial test rpc: %v", err)
-	}
-	t.Cleanup(client.Close)
-
-	return client
 }
 
 func TestV4QuoteSwapMarginalPriceFromDeltaQuote(t *testing.T) {
-	poolManager := common.HexToAddress("0x00000000000000000000000000000000000000e8")
-	quoter := common.HexToAddress("0x00000000000000000000000000000000000000e9")
-	swapRouter := common.HexToAddress("0x00000000000000000000000000000000000000ea")
-	poolID := common.HexToAddress("0x00000000000000000000000000000000000000f0")
-	tokenIn := common.HexToAddress("0x00000000000000000000000000000000000000f6")  // currency0
-	tokenOut := common.HexToAddress("0x0000000000000000000000000000000000000017") // currency1
+	fx := newMarginalProbeFixture()
 
-	poolKey := V4PoolKey{
-		Currency0:   tokenIn,
-		Currency1:   tokenOut,
-		Fee:         big.NewInt(3000),
-		TickSpacing: big.NewInt(60),
-		Hooks:       common.Address{},
-	}
-
-	// Constant-product reserves: x = 2^60 wei of currency0 in, y = 2^80 wei of
-	// currency1 out, swap X = 2^56 wei (~incident scale, X ≈ x/16). The
-	// forward-difference bias is then ε/(x+X+ε) ≈ 1.4e-5 — well inside the
+	// Constant-product reserves (see newMarginalProbeFixture): the
+	// forward-difference bias is ε/(x+X+ε) ≈ 1.4e-5 — well inside the
 	// 0.1% window below — while Δout = marginal·ε ≈ 4e21 wei dwarfs the
 	// ≤2-wei total floor error of the two out() evaluations.
-	x := new(big.Int).Lsh(big.NewInt(1), 60)
-	y := new(big.Int).Lsh(big.NewInt(1), 80)
-	X := new(big.Int).Lsh(big.NewInt(1), 56)
+	rpcAPI := &v4QuoteRPC{t: t, reserveIn: fx.x, reserveOut: fx.y}
+	client := NewV4Client(newQuoteTestClient(t, rpcAPI), fx.poolManager, fx.quoter, fx.swapRouter,
+		map[common.Address]V4PoolKey{fx.poolID: fx.poolKey})
 
-	rpcAPI := &v4QuoteRPC{t: t, reserveIn: x, reserveOut: y}
-	client := NewV4Client(newV4QuoteEthClient(t, rpcAPI), poolManager, quoter, swapRouter,
-		map[common.Address]V4PoolKey{poolID: poolKey})
-
-	quote, err := client.QuoteSwap(context.Background(), poolID, tokenIn, X)
+	quote, err := client.QuoteSwap(context.Background(), fx.poolID, fx.tokenIn, fx.X)
 	if err != nil {
 		t.Fatalf("QuoteSwap() error = %v", err)
 	}
 
 	// AmountOut must be the mock's out(X) = y·X/(x+X), floored.
-	wantOut := new(big.Int).Quo(new(big.Int).Mul(y, X), new(big.Int).Add(x, X))
+	wantOut := new(big.Int).Quo(new(big.Int).Mul(fx.y, fx.X), new(big.Int).Add(fx.x, fx.X))
 	if quote.AmountOut.Cmp(wantOut) != 0 {
 		t.Errorf("AmountOut = %s, want mock out(X) = %s", quote.AmountOut, wantOut)
 	}
@@ -191,8 +182,8 @@ func TestV4QuoteSwapMarginalPriceFromDeltaQuote(t *testing.T) {
 	// (a) Marginal price within 0.1% of the true closed form x·y/(x+X)²,
 	// computed independently here.
 	wantMarginal := new(big.Float).SetPrec(256).Quo(
-		new(big.Float).SetPrec(256).SetInt(new(big.Int).Mul(x, y)),
-		new(big.Float).SetPrec(256).SetInt(new(big.Int).Exp(new(big.Int).Add(x, X), big.NewInt(2), nil)))
+		new(big.Float).SetPrec(256).SetInt(new(big.Int).Mul(fx.x, fx.y)),
+		new(big.Float).SetPrec(256).SetInt(new(big.Int).Exp(new(big.Int).Add(fx.x, fx.X), big.NewInt(2), nil)))
 	assertRelWithin(t, "MarginalPriceOutPerIn", quote.MarginalPriceOutPerIn, wantMarginal, big.NewFloat(1e-3))
 
 	// (b) exactly two quote calls: the main quote and the ε-probe.
@@ -200,30 +191,30 @@ func TestV4QuoteSwapMarginalPriceFromDeltaQuote(t *testing.T) {
 		t.Fatalf("quoteExactInputSingle called %d times, want 2 (main + ε-probe)", len(rpcAPI.calls))
 	}
 	for i, call := range rpcAPI.calls {
-		if call.to != quoter {
-			t.Errorf("call %d eth_call target = %s, want quoter %s", i, call.to.Hex(), quoter.Hex())
+		if call.to != fx.quoter {
+			t.Errorf("call %d eth_call target = %s, want quoter %s", i, call.to.Hex(), fx.quoter.Hex())
 		}
 	}
 
 	// (c) the probe calldata: exactAmount == X + max(1, X>>12) and the same
 	// poolKey/zeroForOne as the main call.
 	mainKey, mainZeroForOne, mainAmount := decodeV4QuoteCall(t, rpcAPI.calls[0].data)
-	if mainAmount.Cmp(X) != 0 {
-		t.Errorf("main quote exactAmount = %s, want %s", mainAmount, X)
+	if mainAmount.Cmp(fx.X) != 0 {
+		t.Errorf("main quote exactAmount = %s, want %s", mainAmount, fx.X)
 	}
-	if !sameV4PoolKey(mainKey, poolKey) {
-		t.Errorf("main quote poolKey = %+v, want %+v", mainKey, poolKey)
+	if !sameV4PoolKey(mainKey, fx.poolKey) {
+		t.Errorf("main quote poolKey = %+v, want %+v", mainKey, fx.poolKey)
 	}
 	if !mainZeroForOne {
 		t.Errorf("main quote zeroForOne = false, want true (currency0 in)")
 	}
 
-	epsilon := new(big.Int).Rsh(X, 12)
+	epsilon := new(big.Int).Rsh(fx.X, 12)
 	if epsilon.Sign() == 0 {
 		epsilon = big.NewInt(1)
 	}
 	probeKey, probeZeroForOne, probeAmount := decodeV4QuoteCall(t, rpcAPI.calls[1].data)
-	if want := new(big.Int).Add(X, epsilon); probeAmount.Cmp(want) != 0 {
+	if want := new(big.Int).Add(fx.X, epsilon); probeAmount.Cmp(want) != 0 {
 		t.Errorf("probe exactAmount = %s, want %s (X + max(1, X>>12))", probeAmount, want)
 	}
 	if !sameV4PoolKey(probeKey, mainKey) {
@@ -235,37 +226,20 @@ func TestV4QuoteSwapMarginalPriceFromDeltaQuote(t *testing.T) {
 }
 
 func TestV4QuoteSwapMarginalProbeFailureFallsBackToNil(t *testing.T) {
-	poolManager := common.HexToAddress("0x00000000000000000000000000000000000000e8")
-	quoter := common.HexToAddress("0x00000000000000000000000000000000000000e9")
-	swapRouter := common.HexToAddress("0x00000000000000000000000000000000000000ea")
-	poolID := common.HexToAddress("0x00000000000000000000000000000000000000f0")
-	tokenIn := common.HexToAddress("0x00000000000000000000000000000000000000f6")
-	tokenOut := common.HexToAddress("0x0000000000000000000000000000000000000017")
-
-	poolKey := V4PoolKey{
-		Currency0:   tokenIn,
-		Currency1:   tokenOut,
-		Fee:         big.NewInt(3000),
-		TickSpacing: big.NewInt(60),
-		Hooks:       common.Address{},
-	}
-
-	x := new(big.Int).Lsh(big.NewInt(1), 60)
-	y := new(big.Int).Lsh(big.NewInt(1), 80)
-	X := new(big.Int).Lsh(big.NewInt(1), 56)
+	fx := newMarginalProbeFixture()
 
 	// The probe (exactAmount = X + X>>12 > X) reverts; the main quote at X
 	// must still succeed.
-	rpcAPI := &v4QuoteRPC{t: t, reserveIn: x, reserveOut: y, failAbove: X}
-	client := NewV4Client(newV4QuoteEthClient(t, rpcAPI), poolManager, quoter, swapRouter,
-		map[common.Address]V4PoolKey{poolID: poolKey})
+	rpcAPI := &v4QuoteRPC{t: t, reserveIn: fx.x, reserveOut: fx.y, failAbove: fx.X}
+	client := NewV4Client(newQuoteTestClient(t, rpcAPI), fx.poolManager, fx.quoter, fx.swapRouter,
+		map[common.Address]V4PoolKey{fx.poolID: fx.poolKey})
 
-	quote, err := client.QuoteSwap(context.Background(), poolID, tokenIn, X)
+	quote, err := client.QuoteSwap(context.Background(), fx.poolID, fx.tokenIn, fx.X)
 	if err != nil {
 		t.Fatalf("QuoteSwap() error = %v, want nil (a failed probe must not fail the quote)", err)
 	}
 
-	wantOut := new(big.Int).Quo(new(big.Int).Mul(y, X), new(big.Int).Add(x, X))
+	wantOut := new(big.Int).Quo(new(big.Int).Mul(fx.y, fx.X), new(big.Int).Add(fx.x, fx.X))
 	if quote.AmountOut.Cmp(wantOut) != 0 {
 		t.Errorf("AmountOut = %s, want mock out(X) = %s", quote.AmountOut, wantOut)
 	}

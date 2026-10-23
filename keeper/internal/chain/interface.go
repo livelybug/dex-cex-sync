@@ -41,8 +41,10 @@ type SwapQuote struct {
 	// price AmountOut/AmountIn, which for an AMM curve is the average over
 	// the swap (issue #37: matching the average to the target lands the pool
 	// at target²/p). Nil when the quoter cannot determine it (V2
-	// getAmountsOut, or a V4 quote whose ε-probe failed or pinned); consumers
-	// then fall back to the effective price.
+	// getAmountsOut, or a V4 quote whose ε-probe failed or pinned). The
+	// deviation estimate then falls back to the effective price, but the
+	// search never accepts a nil-marginal quote: it reports no candidate
+	// rather than execute a swap whose landing price is unverified.
 	MarginalPriceOutPerIn *big.Float
 }
 

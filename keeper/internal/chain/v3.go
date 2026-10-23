@@ -77,13 +77,8 @@ func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		poolAddress.Hex(), slot0Result.SqrtPriceX96.String(), slot0Result.Tick.Int64(),
 		token0Addr.Hex(), token1Addr.Hex())
 
-	// V3 price = (sqrtPriceX96 / 2^96)^2
-	// price = token1 per token0
-	sqrtPriceX96 := new(big.Float).SetInt(slot0Result.SqrtPriceX96)
-	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
-
-	ratio := new(big.Float).Quo(sqrtPriceX96, q96)
-	price0Per1 := new(big.Float).Mul(ratio, ratio)
+	// V3 price = (sqrtPriceX96 / 2^96)^2, token1 per token0.
+	price0Per1 := sqrtX96ToPrice(slot0Result.SqrtPriceX96)
 
 	var price1Per0 *big.Float
 	if price0Per1.Cmp(big.NewFloat(0)) > 0 {
@@ -104,6 +99,14 @@ func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		Price0Per1:  price0Per1,
 		Price1Per0:  price1Per0,
 	}, nil
+}
+
+// sqrtX96ToPrice converts a pool's sqrtPriceX96 to its price in token1 per
+// token0: (sqrtPriceX96 / 2^96)^2.
+func sqrtX96ToPrice(sqrtPriceX96 *big.Int) *big.Float {
+	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
+	ratio := new(big.Float).Quo(new(big.Float).SetInt(sqrtPriceX96), q96)
+	return new(big.Float).Mul(ratio, ratio)
 }
 
 // QuoteSwap simulates a swap using V3 QuoterV2.
@@ -149,11 +152,9 @@ func (c *V3Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 	}
 
 	// Post-swap pool price = (sqrtPriceX96After / 2^96)^2, token1 per token0
-	// (same math as GetPoolPrice). tokenIn == token0 means that is already
-	// tokenOut-per-tokenIn; otherwise use the reciprocal.
-	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
-	ratio := new(big.Float).Quo(new(big.Float).SetInt(quoteResult.SqrtPriceX96After), q96)
-	marginal := new(big.Float).Mul(ratio, ratio)
+	// (sqrtX96ToPrice — same math as GetPoolPrice). tokenIn == token0 means
+	// that is already tokenOut-per-tokenIn; otherwise use the reciprocal.
+	marginal := sqrtX96ToPrice(quoteResult.SqrtPriceX96After)
 	if tokenIn != token0Addr {
 		marginal = new(big.Float).Quo(big.NewFloat(1), marginal)
 	}

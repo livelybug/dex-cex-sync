@@ -60,7 +60,10 @@ const degenerateDeviation = 1e18
 // amount from searchFloorWei up to reserveLimit until two rungs bracket the
 // deviation's sign change, then binary-refine between them toward the zero
 // crossing. If no candidate lands within ±1%, return an error saying whether
-// quotes reverted or landed outside the window.
+// quotes reverted or landed outside the window. A quote whose
+// MarginalPriceOutPerIn is nil — the quoter could not verify where the swap
+// lands — may steer the bracket but is never accepted: the search reports no
+// candidate instead of executing an unverifiable swap.
 func SearchOptimalAmount(
 	ctx context.Context,
 	quoter chain.PoolQuerier,
@@ -191,6 +194,8 @@ func estimateDeviationAfterSwap(quote *chain.SwapQuote, targetPrice float64, isS
 		return degenerateDeviation
 	}
 
+	deviation := func(price float64) float64 { return (price - targetPrice) / targetPrice }
+
 	var priceFloat float64
 	if quote.MarginalPriceOutPerIn != nil {
 		marginal := quote.MarginalPriceOutPerIn
@@ -201,7 +206,7 @@ func estimateDeviationAfterSwap(quote *chain.SwapQuote, targetPrice float64, isS
 		if !(priceFloat > 0) { // zero, negative, or NaN — not a usable price
 			return degenerateDeviation
 		}
-		return (priceFloat - targetPrice) / targetPrice
+		return deviation(priceFloat)
 	}
 
 	num, den := quote.AmountOut, quote.AmountIn
@@ -218,7 +223,7 @@ func estimateDeviationAfterSwap(quote *chain.SwapQuote, targetPrice float64, isS
 		new(big.Float).SetInt(den),
 	).Float64()
 
-	return (priceFloat - targetPrice) / targetPrice
+	return deviation(priceFloat)
 }
 
 func abs(x float64) float64 {
