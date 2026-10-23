@@ -122,11 +122,7 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		log.Printf("V4 GetPoolPrice: WARN pool=%s sqrtPriceX96 is ZERO — pool may not be initialized or slot computation is wrong", poolAddress.Hex())
 	}
 
-	sqrtPriceX96Float := new(big.Float).SetInt(sqrtPriceX96)
-	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
-
-	ratio := new(big.Float).Quo(sqrtPriceX96Float, q96)
-	price0Per1 := new(big.Float).Mul(ratio, ratio)
+	price0Per1 := sqrtX96ToPrice(sqrtPriceX96)
 
 	var price1Per0 *big.Float
 	if price0Per1.Cmp(big.NewFloat(0)) > 0 {
@@ -287,6 +283,18 @@ func computePoolID(poolKey V4PoolKey) common.Hash {
 }
 
 // QuoteSwap simulates a swap using the V4 Quoter contract.
+//
+// Marginal-price probe (issue #37): the draft-era V4Quoter returns only
+// (amountOut, gasEstimate) — no post-swap state — so QuoteSwap estimates the
+// price the pool LANDS on with a second ε-larger quote:
+// MarginalPriceOutPerIn ≈ (out(X+ε) − out(X)) / ε. ε = max(1, X>>12)
+// (~X/4096) keeps the forward-difference bias ≈ ε/(2·post-swap in-reserve)
+// ≈ 0.02% at incident scale (issue #37: X≈9.5e15 wei, in-reserve ≈9.8e15)
+// — 50× inside the search's ±1% acceptance window — while Δout = marginal·ε
+// stays ≥ ~10³ wei for the pools in scope, so floor rounding stays ≤ ~0.05%.
+// A failed or degenerate probe leaves the marginal nil and never fails the
+// main quote; the search then reports no candidate instead of executing an
+// unverifiable swap.
 func (c *V4Client) QuoteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int) (*SwapQuote, error) {
 	poolKey, ok := c.poolKeys[poolAddress]
 	if !ok {
@@ -298,6 +306,39 @@ func (c *V4Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 		return nil, fmt.Errorf("V4 QuoteSwap: %w", err)
 	}
 
+	amountOut, err := c.quoteExactInput(ctx, poolKey, zeroForOne, amountIn)
+	if err != nil {
+		return nil, err
+	}
+
+	// ε-probe of the post-swap marginal price — derivation in the doc
+	// comment above.
+	epsilon := new(big.Int).Rsh(amountIn, 12)
+	if epsilon.Sign() == 0 {
+		epsilon = big.NewInt(1)
+	}
+	var marginal *big.Float
+	probeIn := new(big.Int).Add(amountIn, epsilon)
+	if probeOut, err := c.quoteExactInput(ctx, poolKey, zeroForOne, probeIn); err != nil {
+		log.Printf("V4 QuoteSwap: marginal probe quote failed for pool %s, leaving MarginalPriceOutPerIn nil: %v", poolAddress.Hex(), err)
+	} else if delta := new(big.Int).Sub(probeOut, amountOut); delta.Sign() <= 0 {
+		log.Printf("V4 QuoteSwap: marginal probe deltaOut=%s <= 0 for pool %s, leaving MarginalPriceOutPerIn nil", delta.String(), poolAddress.Hex())
+	} else {
+		marginal = new(big.Float).Quo(new(big.Float).SetInt(delta), new(big.Float).SetInt(epsilon))
+	}
+
+	return &SwapQuote{
+		AmountIn:              amountIn,
+		AmountOut:             amountOut,
+		TokenIn:               tokenIn,
+		TokenOut:              tokenOut,
+		MarginalPriceOutPerIn: marginal,
+	}, nil
+}
+
+// quoteExactInput calls quoteExactInputSingle on the V4 Quoter for an
+// exact-input amount and returns amountOut.
+func (c *V4Client) quoteExactInput(ctx context.Context, poolKey V4PoolKey, zeroForOne bool, amountIn *big.Int) (*big.Int, error) {
 	quoterABI, err := abi.JSON(strings.NewReader(v4QuoterABI))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse V4 Quoter ABI: %w", err)
@@ -323,13 +364,7 @@ func (c *V4Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 	if err != nil {
 		return nil, fmt.Errorf("failed to quote swap via Quoter: %w", err)
 	}
-
-	return &SwapQuote{
-		AmountIn:  amountIn,
-		AmountOut: out.AmountOut,
-		TokenIn:   tokenIn,
-		TokenOut:  tokenOut,
-	}, nil
+	return out.AmountOut, nil
 }
 
 func (c *V4Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int, minAmountOut *big.Int) (*types.Transaction, error) {

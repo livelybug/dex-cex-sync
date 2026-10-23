@@ -77,13 +77,8 @@ func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		poolAddress.Hex(), slot0Result.SqrtPriceX96.String(), slot0Result.Tick.Int64(),
 		token0Addr.Hex(), token1Addr.Hex())
 
-	// V3 price = (sqrtPriceX96 / 2^96)^2
-	// price = token1 per token0
-	sqrtPriceX96 := new(big.Float).SetInt(slot0Result.SqrtPriceX96)
-	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
-
-	ratio := new(big.Float).Quo(sqrtPriceX96, q96)
-	price0Per1 := new(big.Float).Mul(ratio, ratio)
+	// V3 price = (sqrtPriceX96 / 2^96)^2, token1 per token0.
+	price0Per1 := sqrtX96ToPrice(slot0Result.SqrtPriceX96)
 
 	var price1Per0 *big.Float
 	if price0Per1.Cmp(big.NewFloat(0)) > 0 {
@@ -106,6 +101,14 @@ func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 	}, nil
 }
 
+// sqrtX96ToPrice converts a pool's sqrtPriceX96 to its price in token1 per
+// token0: (sqrtPriceX96 / 2^96)^2.
+func sqrtX96ToPrice(sqrtPriceX96 *big.Int) *big.Float {
+	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
+	ratio := new(big.Float).Quo(new(big.Float).SetInt(sqrtPriceX96), q96)
+	return new(big.Float).Mul(ratio, ratio)
+}
+
 // QuoteSwap simulates a swap using V3 QuoterV2.
 func (c *V3Client) QuoteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int) (*SwapQuote, error) {
 	poolABI, err := abi.JSON(strings.NewReader(v3PoolABI))
@@ -113,7 +116,7 @@ func (c *V3Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 		return nil, fmt.Errorf("failed to parse V3 pool ABI: %w", err)
 	}
 
-	tokenOut, fee, err := c.poolTokenOutAndFee(ctx, poolAddress, tokenIn, poolABI)
+	tokenOut, token0Addr, fee, err := c.poolTokenOutAndFee(ctx, poolAddress, tokenIn, poolABI)
 	if err != nil {
 		return nil, fmt.Errorf("failed to determine token out + fee: %w", err)
 	}
@@ -137,17 +140,31 @@ func (c *V3Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 		SqrtPriceLimitX96: big.NewInt(0),
 	}
 
-	var amountOut *big.Int
-	err = c.callContract(ctx, c.quoterV2, quoterABI, "quoteExactInputSingle", &amountOut, quoteParams)
+	var quoteResult struct {
+		AmountOut               *big.Int `abi:"amountOut"`
+		SqrtPriceX96After       *big.Int `abi:"sqrtPriceX96After"`
+		InitializedTicksCrossed uint32    `abi:"initializedTicksCrossed"`
+		GasEstimate             *big.Int `abi:"gasEstimate"`
+	}
+	err = c.callContract(ctx, c.quoterV2, quoterABI, "quoteExactInputSingle", &quoteResult, quoteParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to quote swap via QuoterV2: %w", err)
 	}
 
+	// Post-swap pool price = (sqrtPriceX96After / 2^96)^2, token1 per token0
+	// (sqrtX96ToPrice — same math as GetPoolPrice). tokenIn == token0 means
+	// that is already tokenOut-per-tokenIn; otherwise use the reciprocal.
+	marginal := sqrtX96ToPrice(quoteResult.SqrtPriceX96After)
+	if tokenIn != token0Addr {
+		marginal = new(big.Float).Quo(big.NewFloat(1), marginal)
+	}
+
 	return &SwapQuote{
-		AmountIn:  amountIn,
-		AmountOut: amountOut,
-		TokenIn:   tokenIn,
-		TokenOut:  tokenOut,
+		AmountIn:              amountIn,
+		AmountOut:             quoteResult.AmountOut,
+		TokenIn:               tokenIn,
+		TokenOut:              tokenOut,
+		MarginalPriceOutPerIn: marginal,
 	}, nil
 }
 
@@ -174,7 +191,7 @@ func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		return nil, fmt.Errorf("failed to parse V3 pool ABI: %w", err)
 	}
 
-	tokenOut, fee, err := c.poolTokenOutAndFee(ctx, poolAddress, tokenIn, poolABI)
+	tokenOut, token0Addr, fee, err := c.poolTokenOutAndFee(ctx, poolAddress, tokenIn, poolABI)
 	if err != nil {
 		return nil, fmt.Errorf("failed to determine token out + fee: %w", err)
 	}
@@ -182,12 +199,6 @@ func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 	routerABI, err := abi.JSON(strings.NewReader(v3SwapRouterABI))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse SwapRouter ABI: %w", err)
-	}
-
-	// poolTokenOutAndFee already read token0/token1; determine zeroForOne for price limit.
-	var token0Addr common.Address
-	if err := c.callContract(ctx, poolAddress, poolABI, "token0", &token0Addr); err != nil {
-		return nil, fmt.Errorf("failed to get token0 for pool: %w", err)
 	}
 
 	var sqrtPriceLimitX96 *big.Int
@@ -234,13 +245,15 @@ func (c *V3Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 	return c.tx.sendTransaction(ctx, c.rpc, c.swapRouter, inputData, gasLimit)
 }
 
-func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn common.Address, poolABI abi.ABI) (common.Address, uint32, error) {
+// poolTokenOutAndFee returns the counter-token for tokenIn, the pool's token0,
+// and the pool's fee tier.
+func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn common.Address, poolABI abi.ABI) (common.Address, common.Address, uint32, error) {
 	var token0Addr, token1Addr common.Address
 	if err := c.callContract(ctx, poolAddr, poolABI, "token0", &token0Addr); err != nil {
-		return common.Address{}, 0, fmt.Errorf("failed to get token0: %w", err)
+		return common.Address{}, common.Address{}, 0, fmt.Errorf("failed to get token0: %w", err)
 	}
 	if err := c.callContract(ctx, poolAddr, poolABI, "token1", &token1Addr); err != nil {
-		return common.Address{}, 0, fmt.Errorf("failed to get token1: %w", err)
+		return common.Address{}, common.Address{}, 0, fmt.Errorf("failed to get token1: %w", err)
 	}
 
 	type feeResult struct {
@@ -248,7 +261,7 @@ func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn com
 	}
 	var fr feeResult
 	if err := c.callContract(ctx, poolAddr, poolABI, "fee", &fr); err != nil {
-		return common.Address{}, 0, fmt.Errorf("failed to get fee: %w", err)
+		return common.Address{}, common.Address{}, 0, fmt.Errorf("failed to get fee: %w", err)
 	}
 
 	var fee uint32
@@ -257,12 +270,12 @@ func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn com
 	}
 
 	if tokenIn == token0Addr {
-		return token1Addr, fee, nil
+		return token1Addr, token0Addr, fee, nil
 	}
 	if tokenIn == token1Addr {
-		return token0Addr, fee, nil
+		return token0Addr, token0Addr, fee, nil
 	}
-	return common.Address{}, 0, fmt.Errorf("token %s is not part of pool %s", tokenIn.Hex(), poolAddr.Hex())
+	return common.Address{}, common.Address{}, 0, fmt.Errorf("token %s is not part of pool %s", tokenIn.Hex(), poolAddr.Hex())
 }
 
 func (c *V3Client) callContract(ctx context.Context, contractAddr common.Address, parsed abi.ABI, method string, result any, args ...any) error {
@@ -295,7 +308,7 @@ const v3PoolABI = `[
 ]`
 
 const v3QuoterV2ABI = `[
-	{"inputs":[{"components":[{"internalType":"address","name":"tokenIn","type":"address"},{"internalType":"address","name":"tokenOut","type":"address"},{"internalType":"uint256","name":"amountIn","type":"uint256"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IQuoterV2.QuoteExactInputSingleParams","name":"params","type":"tuple"}],"name":"quoteExactInputSingle","outputs":[{"internalType":"uint256","name":"amountOut","type":"uint256"}],"stateMutability":"nonpayable","type":"function"}
+	{"inputs":[{"components":[{"internalType":"address","name":"tokenIn","type":"address"},{"internalType":"address","name":"tokenOut","type":"address"},{"internalType":"uint256","name":"amountIn","type":"uint256"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IQuoterV2.QuoteExactInputSingleParams","name":"params","type":"tuple"}],"name":"quoteExactInputSingle","outputs":[{"internalType":"uint256","name":"amountOut","type":"uint256"},{"internalType":"uint160","name":"sqrtPriceX96After","type":"uint160"},{"internalType":"uint32","name":"initializedTicksCrossed","type":"uint32"},{"internalType":"uint256","name":"gasEstimate","type":"uint256"}],"stateMutability":"nonpayable","type":"function"}
 ]`
 
 const v3SwapRouterABI = `[

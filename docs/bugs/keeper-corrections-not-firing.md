@@ -5,9 +5,10 @@
   fixed by the 1e12-wei bracket+bisect search and by dropping the inverted-pool flip.
   Verified live: repro harness prints VERDICT: GREEN, a keeper run submits corrections for all
   four v3/v4 pools (eth_btc sell-side) with zero `search optimal amount` WARNs. After that
-  sell drains the tiny eth_btc pool it swings to the opposite extreme (−99.9%), where no
-  swap can land ±1% until the pool is re-seeded — the new error message says exactly that
-  (quotes landing outside the window); the re-seed is ticket #35.
+  sell drains the tiny eth_btc pool it swings to the opposite extreme (−99.9%) — and, far
+  from parking there, the buy side "lands" under the wrong average-price criterion and
+  swaps back, ping-ponging forever; that oscillation (not a dead end) is issue #37, whose
+  fix sizes swaps by the post-swap marginal pool price. The deploy-side re-seed is #35.
 - **Environment**: Local keeper (Sepolia), started via `scripts/start-local.sh`, API on `:8080`
 
 ## Symptom

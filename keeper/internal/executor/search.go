@@ -60,7 +60,10 @@ const degenerateDeviation = 1e18
 // amount from searchFloorWei up to reserveLimit until two rungs bracket the
 // deviation's sign change, then binary-refine between them toward the zero
 // crossing. If no candidate lands within ±1%, return an error saying whether
-// quotes reverted or landed outside the window.
+// quotes reverted or landed outside the window. A quote whose
+// MarginalPriceOutPerIn is nil — the quoter could not verify where the swap
+// lands — may steer the bracket but is never accepted: the search reports no
+// candidate instead of executing an unverifiable swap.
 func SearchOptimalAmount(
 	ctx context.Context,
 	quoter chain.PoolQuerier,
@@ -95,12 +98,20 @@ func SearchOptimalAmount(
 		if abs(dev) < abs(closestDev) {
 			closestDev = dev
 		}
-		if absDev := abs(dev); absDev <= 0.01 && absDev < bestDev {
-			best = &SearchResult{
-				AmountIn: new(big.Int).Set(amount),
-				Quote:    quote,
+		// Accept a candidate only when the quoter verified where the swap
+		// LANDS the pool. Without MarginalPriceOutPerIn the estimate is the
+		// effective price out/in — the sqrt(p·p′) average that matched the
+		// target in the #37 incident while the pool ended up at target²/p —
+		// so it may steer the bracket but must not be executed (issue #37:
+		// report no candidate instead of swapping unverifiably).
+		if quote.MarginalPriceOutPerIn != nil {
+			if absDev := abs(dev); absDev <= 0.01 && absDev < bestDev {
+				best = &SearchResult{
+					AmountIn: new(big.Int).Set(amount),
+					Quote:    quote,
+				}
+				bestDev = absDev
 			}
-			bestDev = absDev
 		}
 		return dev, nil
 	}
@@ -166,13 +177,36 @@ func refineBetween(lo, hi *big.Int, isSellBase bool, probe func(*big.Int) (float
 	}
 }
 
-// estimateDeviationAfterSwap estimates the price deviation after a swap,
-// expressed in quote-per-base units to match targetPrice.
-// Selling base: out/in is already quote-per-base. Buying base: out is base and
-// in is quote, so the effective price is in/out.
+// estimateDeviationAfterSwap estimates the deviation of the pool's post-swap
+// marginal price from targetPrice, in quote-per-base units.
+//
+// The acceptance criterion is where the swap LANDS the pool, i.e. the
+// post-swap marginal price (issue #37): sizing a swap so its average
+// execution price out/in equals the target lands a constant-product pool at
+// p′ = target²/p — the mirror image of the error — because out/in is exactly
+// sqrt(p·p′). When the quoter exposes the post-swap marginal price we use it;
+// otherwise (V2, legacy quoter mocks) we fall back to the effective price,
+// which is a good approximation only for small deviations.
+// Selling base: the marginal is already quote-per-base. Buying base: the
+// marginal is base-per-quote, so invert it.
 func estimateDeviationAfterSwap(quote *chain.SwapQuote, targetPrice float64, isSellBase bool) float64 {
 	if quote == nil || quote.AmountOut == nil || quote.AmountIn == nil || quote.AmountIn.Sign() == 0 {
 		return degenerateDeviation
+	}
+
+	deviation := func(price float64) float64 { return (price - targetPrice) / targetPrice }
+
+	var priceFloat float64
+	if quote.MarginalPriceOutPerIn != nil {
+		marginal := quote.MarginalPriceOutPerIn
+		if !isSellBase {
+			marginal = new(big.Float).Quo(big.NewFloat(1), marginal)
+		}
+		priceFloat, _ = marginal.Float64()
+		if !(priceFloat > 0) { // zero, negative, or NaN — not a usable price
+			return degenerateDeviation
+		}
+		return deviation(priceFloat)
 	}
 
 	num, den := quote.AmountOut, quote.AmountIn
@@ -183,13 +217,13 @@ func estimateDeviationAfterSwap(quote *chain.SwapQuote, targetPrice float64, isS
 		num, den = quote.AmountIn, quote.AmountOut
 	}
 
-	// New price ≈ effective price of the swap
-	priceFloat, _ := new(big.Float).Quo(
+	// Fallback: effective price of the swap ≈ post-swap price for small moves
+	priceFloat, _ = new(big.Float).Quo(
 		new(big.Float).SetInt(num),
 		new(big.Float).SetInt(den),
 	).Float64()
 
-	return (priceFloat - targetPrice) / targetPrice
+	return deviation(priceFloat)
 }
 
 func abs(x float64) float64 {
