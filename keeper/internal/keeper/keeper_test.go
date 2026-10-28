@@ -99,59 +99,54 @@ func TestRunReturnsSubmitLoopAsyncError(t *testing.T) {
 	}
 }
 
-func TestComputeReserveLimitReturnsTokenUnitCap(t *testing.T) {
-	btc := common.HexToAddress("0x00000000000000000000000000000000000000b1")
-	usdt := common.HexToAddress("0x00000000000000000000000000000000000000c2")
-	millionQuoteUnits := new(big.Int).Mul(big.NewInt(1_000_000), big.NewInt(1e18))
-	baseCap := new(big.Int).Quo(new(big.Int).Set(millionQuoteUnits), big.NewInt(70_000))
-
+// TestComputeReserveLimitCapsAtFractionOfDepth pins the issue-#38 guardrail:
+// a correction's input cap is SearchConfig.ReserveLimitFraction of the input
+// side's live reserve — not the old fixed 1M-quote-token budget that bore no
+// relation to the toy pools' ~0.01 BTC / ~0.1 ETH depth.
+func TestComputeReserveLimitCapsAtFractionOfDepth(t *testing.T) {
 	tests := []struct {
-		name    string
-		price   *chain.PoolPrice
-		tokenIn common.Address
-		pool    PoolEntry
-		want    *big.Int
+		name      string
+		reserveIn *big.Int
+		fraction  float64
+		want      *big.Int
 	}{
-		{
-			name: "base token input uses quote price regardless of token ordering",
-			price: &chain.PoolPrice{
-				Token0:     usdt,
-				Token1:     btc,
-				Price0Per1: big.NewFloat(1.0 / 70_000.0),
-				Price1Per0: big.NewFloat(70_000.0),
-			},
-			tokenIn: btc,
-			pool: PoolEntry{
-				BaseToken:  btc,
-				QuoteToken: usdt,
-			},
-			want: baseCap,
-		},
-		{
-			name: "quote token input stays in quote token units",
-			price: &chain.PoolPrice{
-				Token0:     btc,
-				Token1:     usdt,
-				Price0Per1: big.NewFloat(70_000.0),
-				Price1Per0: big.NewFloat(1.0 / 70_000.0),
-			},
-			tokenIn: usdt,
-			pool: PoolEntry{
-				BaseToken:  btc,
-				QuoteToken: usdt,
-			},
-			want: millionQuoteUnits,
-		},
+		{"10% of the seeded ETH side (0.1 ETH)", big.NewInt(1e17), 0.1, big.NewInt(1e16)},
+		// float64(0.1) = 3602879701896397/2^55 is slightly above 1/10, so the
+		// floored product picks up +11102 wei (~5.6e-14 relative — immaterial
+		// for a guardrail, pinned here so the exact math stays deterministic).
+		{"10% of the seeded USDT side (2000 USDT)", new(big.Int).Mul(big.NewInt(2000), big.NewInt(1e18)), 0.1, mustBig("200000000000000011102")},
+		{"10% of the incident-time ETH side (~0.00029 ETH)", big.NewInt(292462000000000), 0.1, big.NewInt(29246200000000)},
+		{"nil reserve yields no cap", nil, 0.1, big.NewInt(0)},
+		{"zero reserve yields no cap", big.NewInt(0), 0.1, big.NewInt(0)},
+		{"non-positive fraction yields no cap", big.NewInt(1e17), 0, big.NewInt(0)},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := computeReserveLimit(tt.price, tt.tokenIn, tt.pool)
+			got := computeReserveLimit(tt.reserveIn, tt.fraction)
 			if got.Cmp(tt.want) != 0 {
 				t.Fatalf("computeReserveLimit() = %s, want %s", got.String(), tt.want.String())
 			}
 		})
 	}
+
+	// The guardrail's point: against every depth reading of the #37 incident
+	// — the seeded 0.1 ETH and the ~0.00029 ETH the ping-pong left — the cap
+	// stays far below the executed 0.326912 ETH sell.
+	incidentSell, _ := new(big.Int).SetString("326912000000000000", 10)
+	for _, depth := range []*big.Int{big.NewInt(1e17), big.NewInt(292462000000000)} {
+		if cap := computeReserveLimit(depth, 0.1); cap.Cmp(incidentSell) >= 0 {
+			t.Errorf("cap %s wei from depth %s wei must stay below the #37 incident sell %s wei", cap, depth, incidentSell)
+		}
+	}
+}
+
+func mustBig(dec string) *big.Int {
+	v, ok := new(big.Int).SetString(dec, 10)
+	if !ok {
+		panic("mustBig: invalid decimal " + dec)
+	}
+	return v
 }
 
 func testConfig() *config.Config {
@@ -445,5 +440,148 @@ func TestProcessBlockRechecksV4LiquidityAfterQuoteFailures(t *testing.T) {
 	runBlocks(v4LiquidityRecheckFailures+1, 2*v4LiquidityRecheckFailures)
 	if client.liquidityCalls != 2 {
 		t.Fatalf("GetLiquidity called %d times after two failure streaks, want 2", client.liquidityCalls)
+	}
+}
+
+// cpPoolClient is a chain.ChainClient over an in-memory constant-product pool
+// that also implements chain.ReserveReader, for driving processBlock end to
+// end through the depth cap. base is token0, quote is token1.
+type cpPoolClient struct {
+	version      chain.PoolVersion
+	base, quote  common.Address
+	reserveBase  *big.Int
+	reserveQuote *big.Int
+}
+
+func (c *cpPoolClient) PoolVersion() chain.PoolVersion { return c.version }
+
+func (c *cpPoolClient) GetPoolPrice(_ context.Context, _ common.Address) (*chain.PoolPrice, error) {
+	pq := new(big.Float).Quo(new(big.Float).SetInt(c.reserveQuote), new(big.Float).SetInt(c.reserveBase))
+	return &chain.PoolPrice{
+		Version:    c.version,
+		Token0:     c.base,
+		Token1:     c.quote,
+		Price0Per1: pq,
+		Price1Per0: new(big.Float).Quo(big.NewFloat(1), pq),
+	}, nil
+}
+
+// cpOut returns out = y·Δ/(x+Δ), the constant-product output for Δ of the
+// input side into the output side.
+func cpOut(outReserve, inReserve, amountIn *big.Int) *big.Int {
+	out := new(big.Int).Mul(outReserve, amountIn)
+	return out.Div(out, new(big.Int).Add(inReserve, amountIn))
+}
+
+func (c *cpPoolClient) QuoteSwap(_ context.Context, _ common.Address, tokenIn common.Address, amountIn *big.Int) (*chain.SwapQuote, error) {
+	var out *big.Int
+	var tokenOut common.Address
+	var x2, y2 *big.Int // post-swap base/quote reserves
+	switch tokenIn {
+	case c.base: // sell base: base in, quote out
+		out = cpOut(c.reserveQuote, c.reserveBase, amountIn)
+		x2 = new(big.Int).Add(c.reserveBase, amountIn)
+		y2 = new(big.Int).Sub(c.reserveQuote, out)
+		tokenOut = c.quote
+	case c.quote: // buy base: quote in, base out
+		out = cpOut(c.reserveBase, c.reserveQuote, amountIn)
+		x2 = new(big.Int).Sub(c.reserveBase, out)
+		y2 = new(big.Int).Add(c.reserveQuote, amountIn)
+		tokenOut = c.base
+	default:
+		return nil, fmt.Errorf("token %s not in pool", tokenIn.Hex())
+	}
+
+	// Marginal price out-per-in after the swap: the new out-reserve/in-reserve
+	// ratio (constant product makes it exactly the landing price).
+	var marginal *big.Float
+	if tokenIn == c.base {
+		marginal = new(big.Float).Quo(new(big.Float).SetInt(y2), new(big.Float).SetInt(x2))
+	} else {
+		marginal = new(big.Float).Quo(new(big.Float).SetInt(x2), new(big.Float).SetInt(y2))
+	}
+
+	return &chain.SwapQuote{
+		AmountIn:              amountIn,
+		AmountOut:             out,
+		TokenIn:               tokenIn,
+		TokenOut:              tokenOut,
+		MarginalPriceOutPerIn: marginal,
+	}, nil
+}
+
+func (c *cpPoolClient) ExecuteSwap(context.Context, common.Address, common.Address, *big.Int, *big.Int) (*types.Transaction, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+func (c *cpPoolClient) GetReserves(_ context.Context, _ common.Address) (*chain.Reserves, error) {
+	return &chain.Reserves{Reserve0: new(big.Int).Set(c.reserveBase), Reserve1: new(big.Int).Set(c.reserveQuote)}, nil
+}
+
+// TestProcessBlockDepthCapBlocksUnreachableCorrection drives the whole
+// processBlock path — price fetch, deviation, direction, reserve read, cap,
+// search — against a constant-product pool priced +99% over the reference:
+// landing within ±1% needs ≈41% of the input side (√2−1), far past the 10%
+// depth cap, so the keeper must log the search failure and submit nothing.
+// With the issue-#38 wiring removed the old 1M-token budget would let the
+// search find a drain-size sell; this Keeper has no submit loop, so that
+// regression fails this test loudly (nil submitLoop) instead of draining.
+func TestProcessBlockDepthCapBlocksUnreachableCorrection(t *testing.T) {
+	binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"symbol":%q,"price":"100.5"}`, r.URL.Query().Get("symbol"))
+	}))
+	defer binanceSrv.Close()
+
+	store, err := db.NewStore(":memory:")
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer store.Close()
+
+	scanner, err := events.NewScanner(newBalanceRPCClient(t, big.NewInt(1e18)), store, nil)
+	if err != nil {
+		t.Fatalf("create scanner: %v", err)
+	}
+
+	base := common.HexToAddress("0x00000000000000000000000000000000000000b1")
+	quote := common.HexToAddress("0x00000000000000000000000000000000000000c2")
+	poolAddr := common.HexToAddress("0x00000000000000000000000000000000000000d3")
+	client := &cpPoolClient{
+		version:      chain.VersionV3,
+		base:         base,
+		quote:        quote,
+		reserveBase:  big.NewInt(1e17),                // 0.1 base tokens — the seeded depth
+		reserveQuote: mustBig("20000000000000000000"), // priced at 200 quote per base
+	}
+	k := &Keeper{
+		cfg:     testConfig(),
+		store:   store,
+		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
+		pools:   []PoolEntry{{Address: poolAddr.Hex(), Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
+	}
+
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+
+	if err := k.processBlock(context.Background(), 1, scanner); err != nil {
+		t.Fatalf("processBlock() error = %v", err)
+	}
+
+	for _, want := range []string{
+		"reserve limit",               // GetReserves fed the cap
+		"WARN: search optimal amount", // the cap kept every candidate out of ±1%
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("processBlock log should contain %q, got:\n%s", want, logs.String())
+		}
+	}
+
+	rows, err := store.QueryCorrectionLogs(poolAddr.Hex())
+	if err != nil {
+		t.Fatalf("query correction logs: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("no correction may be submitted when the depth cap blocks the ±1%% window, got %d rows", len(rows))
 	}
 }

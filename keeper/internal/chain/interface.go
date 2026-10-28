@@ -73,6 +73,28 @@ type ChainClient interface {
 	PoolVersion() PoolVersion
 }
 
+// Reserves holds a pool's current per-side token amounts, aligned with
+// PoolPrice's Token0/Token1 orientation (Reserve0 belongs to Token0).
+type Reserves struct {
+	Reserve0 *big.Int
+	Reserve1 *big.Int
+}
+
+// ReserveReader is an optional ChainClient capability exposing a pool's live
+// per-side depth. The keeper caps each correction at a fraction of the input
+// side's reserve (SearchConfig.ReserveLimitFraction, issue #38), so no single
+// correction can drain a pool side even if the search mis-sizes it.
+//
+// Per-version source of truth: V2 — the pair's getReserves(); V3 —
+// ERC20.balanceOf(pool) (V3 pools are per-pool contracts holding their own
+// inventory); V4 — liquidity-derived full-range amounts (all V4 pools share
+// one PoolManager, so per-currency balances conflate pools; see
+// V4Client.GetReserves).
+type ReserveReader interface {
+	// GetReserves returns the pool's current per-side token amounts.
+	GetReserves(ctx context.Context, poolAddress common.Address) (*Reserves, error)
+}
+
 // LiquidityReader is an optional ChainClient capability. V4 clients implement
 // it because the draft-era Sepolia PoolManager exposes no getLiquidity view
 // and liquidity must be read via extsload (see V4Client.GetLiquidity).

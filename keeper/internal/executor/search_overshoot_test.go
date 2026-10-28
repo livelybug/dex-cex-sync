@@ -18,6 +18,7 @@ package executor
 import (
 	"context"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -145,4 +146,72 @@ func TestSearchOvershootsOnDeeplyDeviatedPool(t *testing.T) {
 				deviation*100, incidentTarget)
 		}
 	})
+}
+
+// TestSearchUnderDepthCapCannotDrainThePool locks the issue-#38 guardrail:
+// whatever the search would like to propose, the reserve limit fed to it caps
+// the input at SearchConfig.ReserveLimitFraction of the pool's input-side
+// depth. On the incident's inverted pool the ±1% target sits ~5.6e16 wei in
+// (≈192× the ETH side), so under a 10% cap — of either the incident-time
+// 0.00029 ETH side or the seeded 0.1 ETH side — no candidate can reach it and
+// the search must report "no swap amount found" instead of proposing the
+// 0.326912 ETH drain the old 1M-token budget allowed.
+func TestSearchUnderDepthCapCannotDrainThePool(t *testing.T) {
+	ctx := context.Background()
+	caps := []struct {
+		name string
+		cap  *big.Int
+	}{
+		{"10% of the incident-time ETH side", new(big.Int).Div(incidentQuoter().reserveBase, big.NewInt(10))},
+		{"10% of the seeded 0.1 ETH side", big.NewInt(1e16)},
+	}
+
+	for _, tc := range caps {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := SearchOptimalAmount(
+				ctx, incidentQuoter(), common.Address{}, mockBase, true,
+				incidentTarget, tc.cap, DefaultSearchConfig(),
+			)
+			if err == nil {
+				t.Fatal("search must not accept a candidate when the depth cap keeps every rung out of the ±1% window")
+			}
+			if !strings.Contains(err.Error(), "no swap amount found") {
+				t.Errorf("error should report no candidate, got: %v", err)
+			}
+		})
+	}
+}
+
+// TestSearchFindsWindowWithinDepthCap pins the other half of the guardrail:
+// the cap must not shrink below the real ±1% windows on the seeded pools. A
+// pool at +4% needs only ≈1.98% of the input side (√1.04−1) to land on the
+// target — comfortably inside a 10% cap — so the search must find a candidate
+// and that candidate must respect the cap.
+func TestSearchFindsWindowWithinDepthCap(t *testing.T) {
+	// Seeded eth_usdt-shaped pool: 0.1 base tokens against 2000 quote tokens
+	// → marginal price 20000; target 20000/1.04 ≈ 19230.77.
+	quoter := &cpQuoter{
+		reserveBase:  big.NewInt(1e17),
+		reserveQuote: new(big.Int).Mul(big.NewInt(2000), big.NewInt(1e18)),
+	}
+	target := 20000.0 / 1.04
+	cap := new(big.Int).Div(quoter.reserveBase, big.NewInt(10)) // 10% of the input side
+
+	result, err := SearchOptimalAmount(
+		context.Background(), quoter, common.Address{}, mockBase, true,
+		target, cap, DefaultSearchConfig(),
+	)
+	if err != nil {
+		t.Fatalf("search must find the ±1%% window inside the depth cap: %v", err)
+	}
+	if result.AmountIn.Cmp(cap) > 0 {
+		t.Errorf("amountIn %s wei exceeds the depth cap %s wei", result.AmountIn, cap)
+	}
+
+	// Closed form: landing on the target needs √(xy/target) − x ≈ 1.98e15 wei;
+	// allow the ±1% window's bounds with margin.
+	lo, hi := big.NewInt(1e15), big.NewInt(3e15)
+	if result.AmountIn.Cmp(lo) < 0 || result.AmountIn.Cmp(hi) > 0 {
+		t.Errorf("amountIn = %s wei, want within the ±1%% window ≈ [%s, %s]", result.AmountIn, lo, hi)
+	}
 }

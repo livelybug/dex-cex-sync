@@ -24,6 +24,9 @@ type V3Client struct {
 	tx         transactorConfig
 }
 
+// V3Client also implements the optional ReserveReader capability.
+var _ ReserveReader = (*V3Client)(nil)
+
 // NewV3Client creates a new Uniswap V3 client.
 func NewV3Client(rpc *ethclient.Client, factory, quoterV2, swapRouter common.Address) *V3Client {
 	return &V3Client{
@@ -276,6 +279,48 @@ func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn com
 		return token0Addr, token0Addr, fee, nil
 	}
 	return common.Address{}, common.Address{}, 0, fmt.Errorf("token %s is not part of pool %s", tokenIn.Hex(), poolAddr.Hex())
+}
+
+// erc20BalanceOfABI is the minimal ERC20 slice needed to read pool balances.
+const erc20BalanceOfABI = `[
+	{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"balanceOf","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}
+]`
+
+// GetReserves returns the pool contract's ERC20 balances for token0/token1.
+// V3 pools are per-pool contracts holding their own inventory, so
+// balanceOf(pool) is the pool's live depth per side — aligned with the
+// token0/token1 orientation GetPoolPrice reports.
+func (c *V3Client) GetReserves(ctx context.Context, poolAddress common.Address) (*Reserves, error) {
+	poolABI, err := abi.JSON(strings.NewReader(v3PoolABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse V3 pool ABI: %w", err)
+	}
+
+	var token0Addr, token1Addr common.Address
+	if err := c.callContract(ctx, poolAddress, poolABI, "token0", &token0Addr); err != nil {
+		return nil, fmt.Errorf("failed to get token0: %w", err)
+	}
+	if err := c.callContract(ctx, poolAddress, poolABI, "token1", &token1Addr); err != nil {
+		return nil, fmt.Errorf("failed to get token1: %w", err)
+	}
+
+	balanceOfABI, err := abi.JSON(strings.NewReader(erc20BalanceOfABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse ERC20 ABI: %w", err)
+	}
+
+	var reserve0, reserve1 *big.Int
+	if err := c.callContract(ctx, token0Addr, balanceOfABI, "balanceOf", &reserve0, poolAddress); err != nil {
+		return nil, fmt.Errorf("failed to get token0 balance of pool %s: %w", poolAddress.Hex(), err)
+	}
+	if err := c.callContract(ctx, token1Addr, balanceOfABI, "balanceOf", &reserve1, poolAddress); err != nil {
+		return nil, fmt.Errorf("failed to get token1 balance of pool %s: %w", poolAddress.Hex(), err)
+	}
+
+	log.Printf("V3 GetReserves: pool=%s token0=%s token1=%s reserve0=%s reserve1=%s",
+		poolAddress.Hex(), token0Addr.Hex(), token1Addr.Hex(), reserve0.String(), reserve1.String())
+
+	return &Reserves{Reserve0: reserve0, Reserve1: reserve1}, nil
 }
 
 func (c *V3Client) callContract(ctx context.Context, contractAddr common.Address, parsed abi.ABI, method string, result any, args ...any) error {

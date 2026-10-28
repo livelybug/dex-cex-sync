@@ -347,8 +347,15 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 		// Determine correction direction
 		tokenIn, isSellBase := executor.DetermineDirection(deviation, pool.BaseToken, pool.QuoteToken)
 
-		// Compute reserve limit in token units expected by search.go.
-		reserveLimit := computeReserveLimit(pp, tokenIn, pool)
+		// Cap the correction at a fraction of the pool's live depth
+		// (issue #38): SearchConfig.ReserveLimitFraction of the input side's
+		// reserve, so no single correction can drain a pool side even if the
+		// search (or a future regression) mis-sizes it.
+		searchCfg := executor.DefaultSearchConfig()
+		reserveLimit := k.poolDepthLimit(ctx, pool, pp, tokenIn, searchCfg.ReserveLimitFraction)
+		if reserveLimit == nil {
+			continue
+		}
 
 		// Compute target price
 		var targetPrice float64
@@ -375,7 +382,7 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 			isSellBase,
 			targetPrice,
 			reserveLimit,
-			executor.DefaultSearchConfig(),
+			searchCfg,
 		)
 		if err != nil {
 			log.Printf("WARN: search optimal amount for %s: %v", pool.Pair, err)
@@ -569,23 +576,56 @@ func (k *Keeper) noteV4QuoteFailure(ctx context.Context, pool PoolEntry) {
 	}
 }
 
-func computeReserveLimit(pp *chain.PoolPrice, tokenIn common.Address, pool PoolEntry) *big.Int {
-	quoteLimit := new(big.Int).Mul(big.NewInt(1_000_000), big.NewInt(1e18)) // 10% of 10M USDT floor
-	if tokenIn == pool.QuoteToken {
-		return quoteLimit
+// poolDepthLimit computes the depth cap for one correction: at most fraction
+// of the input side's live reserve, read through the client's ReserveReader
+// capability. It returns nil (after logging) when the depth cannot be read or
+// leaves no headroom — the keeper then skips the correction rather than trade
+// a size it cannot bound (issue #38).
+func (k *Keeper) poolDepthLimit(ctx context.Context, pool PoolEntry, pp *chain.PoolPrice, tokenIn common.Address, fraction float64) *big.Int {
+	reader, ok := pool.Client.(chain.ReserveReader)
+	if !ok {
+		log.Printf("WARN: pool %s (%s v%s) client does not implement chain.ReserveReader; skipping correction", pool.Pair, pool.Address, pool.Version)
+		return nil
 	}
-	if tokenIn != pool.BaseToken || pp == nil {
-		return big.NewInt(0)
+	reserves, err := reader.GetReserves(ctx, common.HexToAddress(pool.Address))
+	if err != nil {
+		log.Printf("WARN: get reserves for %s: %v", pool.Pair, err)
+		return nil
 	}
 
-	price := poolPriceToFloat(pp, pool)
-	if price <= 0 {
-		return big.NewInt(0)
+	var reserveIn *big.Int
+	switch tokenIn {
+	case pp.Token0:
+		reserveIn = reserves.Reserve0
+	case pp.Token1:
+		reserveIn = reserves.Reserve1
+	default:
+		log.Printf("WARN: tokenIn %s is not a side of pool %s; skipping correction", tokenIn.Hex(), pool.Pair)
+		return nil
 	}
 
-	limitFloat := new(big.Float).Quo(new(big.Float).SetInt(quoteLimit), big.NewFloat(price))
-	limitInt, _ := limitFloat.Int(nil)
-	return limitInt
+	limit := computeReserveLimit(reserveIn, fraction)
+	if limit.Sign() <= 0 {
+		log.Printf("WARN: pool %s input-side depth %s wei leaves no correction headroom at fraction %g; skipping correction", pool.Pair, reserveIn, fraction)
+		return nil
+	}
+	log.Printf("reserve limit: pair=%s tokenIn side reserve=%s wei fraction=%g cap=%s wei", pool.Pair, reserveIn, fraction, limit)
+	return limit
+}
+
+// computeReserveLimit caps a single correction at a fraction of the input
+// side's live reserve (issue #38), replacing the fixed 1M-quote-token budget
+// that bore no relation to the toy pools' ~0.01 BTC / ~0.1 ETH depth. Capping
+// the input also bounds the output draw — a constant-product swap of f·x
+// draws at most f/(1+f) of the output side — so no single correction can
+// drain either side even if the search mis-sizes it.
+func computeReserveLimit(reserveIn *big.Int, fraction float64) *big.Int {
+	if reserveIn == nil || reserveIn.Sign() <= 0 || !(fraction > 0) {
+		return big.NewInt(0)
+	}
+	frac := new(big.Rat).SetFloat64(fraction)
+	limit := new(big.Int).Mul(reserveIn, frac.Num())
+	return limit.Div(limit, frac.Denom())
 }
 
 func (k *Keeper) v2PoolAddrs() []string {
