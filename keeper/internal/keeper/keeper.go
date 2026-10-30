@@ -74,7 +74,7 @@ func New(
 		}
 	}
 
-	submitLoop := executor.NewSubmitLoop(store)
+	submitLoop := executor.NewSubmitLoop(store, rpc)
 
 	pools := buildPoolEntries(cfg, chainClients)
 
@@ -339,6 +339,13 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 		// Check if correction needed
 		if !monitor.IsOverThreshold(deviation) {
 			log.Printf("deviation %.4f%% for %s within threshold, skipping", deviation*100, pool.Pair)
+			continue
+		}
+
+		// A correction for this pool is already broadcast and unmined: skip
+		// instead of queueing a duplicate sized against pre-swap state (#48).
+		if k.submitLoop.IsInFlight(common.HexToAddress(pool.Address)) {
+			log.Printf("correction already in flight for %s (%s), skipping", pool.Pair, pool.Address)
 			continue
 		}
 
