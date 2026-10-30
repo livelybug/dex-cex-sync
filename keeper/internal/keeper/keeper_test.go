@@ -63,7 +63,7 @@ func TestRunReturnsSubmitLoopAsyncError(t *testing.T) {
 	}
 	defer store.Close()
 
-	submitLoop := executor.NewSubmitLoop(store)
+	submitLoop := executor.NewSubmitLoop(store, nil)
 	if err := submitLoop.Submit(&executor.CorrectionTask{
 		PoolAddress: common.HexToAddress("0x00000000000000000000000000000000000000aa"),
 		PoolVersion: "v3",
@@ -583,5 +583,79 @@ func TestProcessBlockDepthCapBlocksUnreachableCorrection(t *testing.T) {
 	}
 	if len(rows) != 0 {
 		t.Errorf("no correction may be submitted when the depth cap blocks the ±1%% window, got %d rows", len(rows))
+	}
+}
+
+// TestProcessBlockSkipsCorrectionWhileInFlight pins the issue-#48 guard: the
+// 2026-10-28 Sepolia incident re-fired an identical correction ~11s after the
+// first while its tx was still unmined, and the duplicate reverted on its
+// stale amountOutMinimum. Once a pool's correction is submitted and
+// unsettled, the next block must skip it before the reserve read and the
+// seconds-long search — not queue a duplicate sized against pre-swap state.
+func TestProcessBlockSkipsCorrectionWhileInFlight(t *testing.T) {
+	binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"symbol":%q,"price":"100.5"}`, r.URL.Query().Get("symbol"))
+	}))
+	defer binanceSrv.Close()
+
+	store, err := db.NewStore(":memory:")
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer store.Close()
+
+	scanner, err := events.NewScanner(newBalanceRPCClient(t, big.NewInt(1e18)), store, nil)
+	if err != nil {
+		t.Fatalf("create scanner: %v", err)
+	}
+
+	base := common.HexToAddress("0x00000000000000000000000000000000000000e1")
+	quote := common.HexToAddress("0x00000000000000000000000000000000000000e2")
+	poolAddr := common.HexToAddress("0x00000000000000000000000000000000000000e3")
+	client := &cpPoolClient{
+		version:      chain.VersionV3,
+		base:         base,
+		quote:        quote,
+		reserveBase:  big.NewInt(1e17),
+		reserveQuote: mustBig("20000000000000000000"), // priced +99% over the 100.5 reference
+	}
+
+	// An unstarted submit loop with a seed task marks the pool in-flight
+	// while the task sits queued — exactly the unmined-tx window.
+	submitLoop := executor.NewSubmitLoop(store, nil)
+	if err := submitLoop.Submit(&executor.CorrectionTask{PoolAddress: poolAddr}); err != nil {
+		t.Fatalf("Submit() error = %v", err)
+	}
+
+	k := &Keeper{
+		cfg:        testConfig(),
+		store:      store,
+		binance:    binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
+		submitLoop: submitLoop,
+		pools:      []PoolEntry{{Address: poolAddr.Hex(), Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
+	}
+
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+
+	if err := k.processBlock(context.Background(), 1, scanner); err != nil {
+		t.Fatalf("processBlock() error = %v", err)
+	}
+
+	logged := logs.String()
+	if !strings.Contains(logged, "correction already in flight") {
+		t.Errorf("processBlock log should contain %q, got:\n%s", "correction already in flight", logged)
+	}
+	if strings.Contains(logged, "will correct") {
+		t.Errorf("an in-flight pool must be skipped before the will-correct decision, got:\n%s", logged)
+	}
+
+	rows, err := store.QueryCorrectionLogs(poolAddr.Hex())
+	if err != nil {
+		t.Fatalf("query correction logs: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("no correction may be submitted while one is in flight, got %d rows", len(rows))
 	}
 }
