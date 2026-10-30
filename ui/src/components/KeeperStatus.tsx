@@ -64,7 +64,7 @@ export function KeeperStatus() {
   if (loading) {
     return (
       <div className="keeper-status">
-        <div className="price-chart__loading">Loading keeper status...</div>
+        <div className="price-chart__loading">Keeper is catching its breath...</div>
       </div>
     )
   }
@@ -120,7 +120,7 @@ export function KeeperStatus() {
       <div className="chart-section">
         <h3 className="keeper-table__title">Pool Deviations</h3>
         {visiblePools.length === 0 ? (
-          <div className="data-table__empty">No pools configured</div>
+          <div className="data-table__empty">No pools to watch yet.</div>
         ) : (
           <div className="data-table-wrapper">
             <table className="data-table">
