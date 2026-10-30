@@ -57,7 +57,7 @@ export function Balances() {
     return () => { cancelled = true }
   }, [account, isConnected])
 
-  if (loading) return <div className="data-table__loading">Loading...</div>
+  if (loading) return <div className="data-table__loading">One moment...</div>
   if (error) return <div className="data-table__error">{error}</div>
 
   const hasGlobalBalances = balances.length > 0
@@ -66,7 +66,7 @@ export function Balances() {
   if (!hasGlobalBalances && !hasMyBalance) {
     return (
       <div className="data-table__empty">
-        <p>No balance data available</p>
+        <p>No balances yet.</p>
         {!isConnected && (
           <p className="data-table__hint">Connect your wallet to see your token balances.</p>
         )}

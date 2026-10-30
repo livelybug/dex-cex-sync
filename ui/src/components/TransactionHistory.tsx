@@ -58,12 +58,12 @@ export function TransactionHistory() {
     return () => { cancelled = true }
   }, [account])
 
-  if (loading) return <div className="data-table__loading">Loading...</div>
+  if (loading) return <div className="data-table__loading">One moment...</div>
   if (error) return <div className="data-table__error">{error}</div>
   if (transactions.length === 0) {
     return (
       <div className="data-table__empty">
-        <p>No transactions found</p>
+        <p>No swaps yet.</p>
         {!isConnected && (
           <p className="data-table__hint">Connect your wallet and perform a swap to see your transaction history.</p>
         )}
