@@ -111,9 +111,12 @@ jobs:
 
       - name: Validate keeper config JSON
         run: |
-          jq -e '.keeper_address' keeper/config/config.json > /dev/null || { echo "FAIL: keeper_address missing"; exit 1; }
-          jq -e '.api_port' keeper/config/config.json > /dev/null || { echo "FAIL: api_port missing"; exit 1; }
-          jq -e '.tokens' keeper/config/config.json > /dev/null || { echo "FAIL: tokens missing"; exit 1; }
+          test -f deploy/config.json || { echo "FAIL: deploy/config.json missing"; exit 1; }
+          jq -e '.api_port' deploy/config.json > /dev/null || { echo "FAIL: api_port missing"; exit 1; }
+          jq -e '.contracts_path' deploy/config.json > /dev/null || { echo "FAIL: contracts_path missing"; exit 1; }
+          jq -e '.tokens.btcBeta' deploy/contracts.json > /dev/null || { echo "FAIL: tokens.btcBeta missing"; exit 1; }
+          jq -e '.tokens.ethBeta' deploy/contracts.json > /dev/null || { echo "FAIL: tokens.ethBeta missing"; exit 1; }
+          jq -e '.tokens.usdtBeta' deploy/contracts.json > /dev/null || { echo "FAIL: tokens.usdtBeta missing"; exit 1; }
           echo "Keeper config valid"
 
       - name: Validate docker compose config
