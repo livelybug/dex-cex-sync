@@ -24,6 +24,11 @@ dex-cex-sync/
 | 后端 | Go（go-ethereum, go-sqlite3, net/http） |
 | 前端 | React + ethers.js + MetaMask + Recharts |
 
+- If lack of knowledge or not fully confident due to lack of reference, use context7 MCP to check:
+    + The 技术栈, like: docs.soliditylang.org, hardhat.org/docs,www.getfoundry.sh
+    + developers.uniswap.org/docs (V2/V3/V4)
+    + ethereum.org/developers/
+
 ## Agent skills
 
 ### Deploy

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {V4RouterBase} from "./V4RouterBase.sol";
 
 /// @notice Minimal V4 PoolManager interface for swaps.
 interface IV4PoolManager {
@@ -27,6 +27,8 @@ interface IV4PoolManager {
         bytes calldata hookData
     ) external returns (int256 delta);
 
+    function sync(address currency) external;
+
     function settle() external payable returns (uint256 paid);
 
     function take(address currency, address to, uint256 amount) external;
@@ -34,13 +36,10 @@ interface IV4PoolManager {
 
 /// @title V4 Swap Router
 /// @notice Executes swaps on V4 PoolManager via the unlock/settle/take callback pattern.
-contract V4SwapRouter {
-    IV4PoolManager public immutable poolManager;
-    address public owner;
-
-    int256 private constant INT128_MASK = 0xffffffffffffffffffffffffffffffff;
-
+contract V4SwapRouter is V4RouterBase {
     /// @notice Emitted after a successful swap.
+    /// @notice The delta field is the packed draft-era BalanceDelta: upper 128 bits = amount0,
+    /// lower 128 bits = amount1, each a signed int128 (negative = owed by the owner, positive = received).
     event SwapExecuted(
         address indexed currency0,
         address indexed currency1,
@@ -53,23 +52,21 @@ contract V4SwapRouter {
         int256 delta
     );
 
-    constructor(address _poolManager) {
-        poolManager = IV4PoolManager(_poolManager);
-        owner = msg.sender;
-    }
+    constructor(address _poolManager) V4RouterBase(_poolManager) {}
 
-    function transferOwnership(address newOwner) external {
-        require(msg.sender == owner, "only owner");
-        require(newOwner != address(0), "zero address");
-        owner = newOwner;
+    /// @notice The base's immutable PoolManager, cast to the swap router's richer interface.
+    function _poolManager() internal view returns (IV4PoolManager) {
+        return IV4PoolManager(address(poolManager));
     }
 
     /// @notice Execute a swap on V4 PoolManager. Only owner (Keeper) can call.
     /// @param key The pool key
     /// @param zeroForOne Direction of swap: true = currency0→currency1, false = currency1→currency0
-    /// @param amountSpecified The amount of the input token (exactInput: positive value)
+    /// @param amountSpecified Swap amount: NEGATIVE = exact-input (amount to spend), POSITIVE = exact-output (amount to receive) — inverted vs upstream V4; matches the draft-era Sepolia PoolManager
     /// @param sqrtPriceLimitX96 The price limit for the swap
     /// @param amountOutMinimum Minimum output amount (slippage protection). 0 = no protection.
+    /// @return delta Packed draft-era BalanceDelta: upper 128 bits = amount0, lower 128 bits = amount1,
+    /// each a signed int128 (negative = owed by the owner, positive = received)
     function executeSwap(
         IV4PoolManager.PoolKey calldata key,
         bool zeroForOne,
@@ -80,7 +77,7 @@ contract V4SwapRouter {
         require(msg.sender == owner, "only owner");
 
         bytes memory data = abi.encode(key, zeroForOne, amountSpecified, sqrtPriceLimitX96, amountOutMinimum);
-        delta = abi.decode(poolManager.unlock(data), (int256));
+        delta = abi.decode(_poolManager().unlock(data), (int256));
     }
 
     /// @notice Called by PoolManager during unlock.
@@ -101,7 +98,7 @@ contract V4SwapRouter {
             sqrtPriceLimitX96: sqrtPriceLimitX96
         });
 
-        int256 delta = poolManager.swap(key, params, "");
+        int256 delta = _poolManager().swap(key, params, "");
 
         // Unpack BalanceDelta: upper 128 bits = amount0, lower 128 bits = amount1
         // amount0 and amount1 are signed: negative = user owes (debit), positive = user receives (credit)
@@ -131,7 +128,7 @@ contract V4SwapRouter {
             _settleCurrency(key.currency0, uint128(-amount0));
         } else if (amount0 > 0) {
             // We receive currency0 from the pool
-            poolManager.take(key.currency0, owner, uint128(amount0));
+            _poolManager().take(key.currency0, owner, uint128(amount0));
         }
 
         if (amount1 < 0) {
@@ -139,7 +136,7 @@ contract V4SwapRouter {
             _settleCurrency(key.currency1, uint128(-amount1));
         } else if (amount1 > 0) {
             // We receive currency1 from the pool
-            poolManager.take(key.currency1, owner, uint128(amount1));
+            _poolManager().take(key.currency1, owner, uint128(amount1));
         }
 
         emit SwapExecuted(
@@ -156,28 +153,4 @@ contract V4SwapRouter {
 
         return abi.encode(delta);
     }
-
-    /// @notice Settle a currency debit (tokens we owe to PoolManager).
-    function _settleCurrency(address currency, uint256 amount) internal {
-        if (currency == address(0)) {
-            poolManager.settle{value: amount}();
-        } else {
-            IERC20(currency).transferFrom(owner, address(this), amount);
-            IERC20(currency).approve(address(poolManager), amount);
-            poolManager.settle();
-        }
-    }
-
-    /// @notice Allow owner to recover any tokens sent to this contract by mistake.
-    function recoverTokens(address token, uint256 amount) external {
-        require(msg.sender == owner, "only owner");
-        if (token == address(0)) {
-            (bool sent,) = owner.call{value: amount}("");
-            require(sent, "ETH transfer failed");
-        } else {
-            IERC20(token).transfer(owner, amount);
-        }
-    }
-
-    receive() external payable {}
 }

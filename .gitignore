@@ -69,3 +69,6 @@ contracts/foundry.lock
 temp/
 .agents
 .claude
+# Unlazy pipeline state (session-local)
+.unlazy/
+.unlazy-hook-state.json

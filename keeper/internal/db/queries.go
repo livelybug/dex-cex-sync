@@ -32,6 +32,23 @@ type SwapEventRow struct {
 	Timestamp   time.Time `json:"timestamp"`
 }
 
+// CorrectionLogRow mirrors a correction_logs row for API consumers.
+type CorrectionLogRow struct {
+	ID            int64     `json:"id"`
+	PoolAddress   string    `json:"pool_address"`
+	PoolVersion   string    `json:"pool_version"`
+	DetectedPrice float64   `json:"detected_price"`
+	TargetPrice   float64   `json:"target_price"`
+	Deviation     float64   `json:"deviation"`
+	Action        string    `json:"action"`
+	AmountIn      string    `json:"amount_in"`
+	AmountOut     string    `json:"amount_out"`
+	TxHash        string    `json:"tx_hash"`
+	Success       bool      `json:"success"`
+	ErrorMsg      string    `json:"error_msg"`
+	Timestamp     time.Time `json:"timestamp"`
+}
+
 func (s *Store) QueryPriceHistory(poolVersion, pair string, hours int) ([]PriceSnapshotRow, error) {
 	if hours <= 0 {
 		hours = 1
@@ -103,6 +120,59 @@ func (s *Store) QuerySwapEvents(address string) ([]SwapEventRow, error) {
 	}
 
 	return results, nil
+}
+
+// QueryCorrectionLogs returns correction attempts, newest first, optionally
+// filtered by pool address.
+func (s *Store) QueryCorrectionLogs(poolAddress string) ([]CorrectionLogRow, error) {
+	query := `SELECT id, pool_address, pool_version, detected_price, target_price, deviation,
+		action, amount_in, amount_out, tx_hash, success, error_msg, timestamp
+		FROM correction_logs`
+	args := []any{}
+	if poolAddress != "" {
+		query += " WHERE lower(pool_address) = lower(?)"
+		args = append(args, poolAddress)
+	}
+	query += " ORDER BY timestamp DESC"
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query correction logs: %w", err)
+	}
+	defer rows.Close()
+
+	results := make([]CorrectionLogRow, 0)
+	for rows.Next() {
+		row, err := scanCorrectionLogRow(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan correction log row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate correction log rows: %w", err)
+	}
+
+	return results, nil
+}
+
+func scanCorrectionLogRow(scan scanFunc) (CorrectionLogRow, error) {
+	var row CorrectionLogRow
+	var rawTimestamp string
+	if err := scan(
+		&row.ID, &row.PoolAddress, &row.PoolVersion,
+		&row.DetectedPrice, &row.TargetPrice, &row.Deviation,
+		&row.Action, &row.AmountIn, &row.AmountOut,
+		&row.TxHash, &row.Success, &row.ErrorMsg, &rawTimestamp,
+	); err != nil {
+		return CorrectionLogRow{}, err
+	}
+	timestamp, err := parseSQLiteTime(rawTimestamp)
+	if err != nil {
+		return CorrectionLogRow{}, err
+	}
+	row.Timestamp = timestamp
+	return row, nil
 }
 
 func (s *Store) GetUniqueSenders() ([]string, error) {
