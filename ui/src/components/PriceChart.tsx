@@ -64,6 +64,14 @@ const ceilSig = (v: number): number => {
 // Component
 // ---------------------------------------------------------------------------
 
+// Apple HIG theme: SF Pro ticks, hairline axes, system-blue hero line,
+// quiet gray dashed reference line for Binance.
+const UI_FONT =
+  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Tight", "Helvetica Neue", Arial, sans-serif'
+const TICK_COLOR = '#86868B'
+const HAIRLINE = '#D2D2D7'
+const CARD_BG = '#F5F5F7'
+
 export function PriceChart({ data, loading, error }: PriceChartProps) {
   if (loading && data.length === 0) {
     return <div className="price-chart__loading">Loading price data...</div>
@@ -83,40 +91,40 @@ export function PriceChart({ data, loading, error }: PriceChartProps) {
         <LineChart data={data} margin={{ top: 10, right: 20, bottom: 10, left: 10 }}>
           <XAxis
             dataKey="time"
-            tick={{ fontSize: 11, fill: '#94A3B8', fontFamily: '"JetBrains Mono", monospace' }}
+            tick={{ fontSize: 12, fill: TICK_COLOR, fontFamily: UI_FONT }}
             tickLine={false}
-            axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
+            axisLine={{ stroke: HAIRLINE }}
             dy={10}
           />
           <YAxis
-            tick={{ fontSize: 11, fill: '#94A3B8', fontFamily: '"JetBrains Mono", monospace' }}
+            tick={{ fontSize: 12, fill: TICK_COLOR, fontFamily: UI_FONT }}
             tickLine={false}
-            axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
+            axisLine={{ stroke: HAIRLINE }}
             width={70}
             domain={[(min: number) => floorSig(min * 0.95), (max: number) => ceilSig(max * 1.05)]}
             dx={-10}
           />
-          <Tooltip content={<ChartTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.1)', strokeWidth: 1 }} />
+          <Tooltip content={<ChartTooltip />} cursor={{ stroke: HAIRLINE, strokeWidth: 1 }} />
           <Legend
-            wrapperStyle={{ fontSize: 12, color: '#94A3B8', fontFamily: '"JetBrains Mono", monospace', paddingTop: '20px' }}
+            wrapperStyle={{ fontSize: 12, color: '#6E6E73', fontFamily: UI_FONT, paddingTop: '20px' }}
           />
           <Line
             type="monotone"
             dataKey="chainPrice"
             name="Chain Price"
-            stroke="#3B82F6"
+            stroke="#0071E3"
             strokeWidth={3}
             dot={false}
-            activeDot={{ r: 5, fill: '#3B82F6', stroke: '#02040A', strokeWidth: 2 }}
+            activeDot={{ r: 5, fill: '#0071E3', stroke: CARD_BG, strokeWidth: 2 }}
           />
           <Line
             type="monotone"
             dataKey="binancePrice"
             name="Binance Price"
-            stroke="#00FFB2"
+            stroke={TICK_COLOR}
             strokeWidth={2}
             dot={false}
-            activeDot={{ r: 4, fill: '#00FFB2', stroke: '#02040A', strokeWidth: 2 }}
+            activeDot={{ r: 4, fill: TICK_COLOR, stroke: CARD_BG, strokeWidth: 2 }}
             strokeDasharray="4 4"
           />
         </LineChart>
