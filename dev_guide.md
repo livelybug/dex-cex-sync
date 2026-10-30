@@ -48,6 +48,11 @@ git worktree add ../ui ui/feat/base
 
 ## 开发命令
 
+Install skills in skills-lock.json
+```bash
+npx skills experimental_install
+```
+
 ### contracts/
 ```bash
 cd contracts
