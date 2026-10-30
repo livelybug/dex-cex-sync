@@ -11,9 +11,27 @@
       "ethBtc": "0x3562a2cBdD65999fC3e112Dd67eEFb0e78ac213e"
     },
     "v4": {
-      "btcUsdt": "0xee5774ed937a22a336ba15ba064a69bdc3952dcdc6def23de150fd8b0be6995d",
-      "ethUsdt": "0xd13ec0a9edaf86aa6fe1039ca9fdb10f76a7e71de1a9272fe2b59687696ef2a0",
-      "ethBtc": "0x8db030bfb214678a2dbf1cbe4d932d5ce70077eba2a0adc7e05840aa183102f1"
+      "btcUsdt": {
+        "currency0": "0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B",
+        "currency1": "0x921368666E8BeaD92fE8548C1F95004e3f1AF07e",
+        "fee": 3000,
+        "tick_spacing": 60,
+        "hooks": "0x0000000000000000000000000000000000000000"
+      },
+      "ethUsdt": {
+        "currency0": "0x6406e1F75E487bDb1bCE15AB5274DAA4c1f9Eb14",
+        "currency1": "0x921368666E8BeaD92fE8548C1F95004e3f1AF07e",
+        "fee": 3000,
+        "tick_spacing": 60,
+        "hooks": "0x0000000000000000000000000000000000000000"
+      },
+      "ethBtc": {
+        "currency0": "0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B",
+        "currency1": "0x6406e1F75E487bDb1bCE15AB5274DAA4c1f9Eb14",
+        "fee": 3000,
+        "tick_spacing": 60,
+        "hooks": "0x0000000000000000000000000000000000000000"
+      }
     }
   }
 }

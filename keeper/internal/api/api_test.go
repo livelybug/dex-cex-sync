@@ -539,3 +539,57 @@ func TestMethodNotAllowed(t *testing.T) {
 		})
 	}
 }
+
+func TestCorrectionsEndpoint(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Two corrections for pool-a, one failed; one for pool-b.
+	inserts := []struct {
+		pool, txHash string
+		success      bool
+		at           time.Time
+	}{
+		{"0xpool-a", "0xtx1", true, now.Add(-2 * time.Minute)},
+		{"0xpool-a", "0xtx2", false, now.Add(-1 * time.Minute)},
+		{"0xpool-b", "0xtx3", true, now.Add(-30 * time.Second)},
+	}
+	for _, in := range inserts {
+		errStr := ""
+		if !in.success {
+			errStr = "failed to submit"
+		}
+		if err := store.InsertCorrectionLog(in.pool, "v3", 100, 101, 0.01, "sell", "1", "2", in.txHash, in.success, errStr, in.at); err != nil {
+			t.Fatalf("InsertCorrectionLog() error = %v", err)
+		}
+	}
+
+	server := httptest.NewServer(api.NewAPI(store, nil, config.TokenConfig{}).Handler())
+	defer server.Close()
+
+	resp, err := http.Get(server.URL + "/api/corrections?pool=0xpool-a")
+	if err != nil {
+		t.Fatalf("GET /api/corrections error = %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want %d, body: %s", resp.StatusCode, http.StatusOK, raw)
+	}
+
+	var body []db.CorrectionLogRow
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	if len(body) != 2 {
+		t.Fatalf("len(body) = %d, want 2", len(body))
+	}
+	// Newest first.
+	if body[0].TxHash != "0xtx2" || body[0].Success {
+		t.Errorf("newest row = %+v, want failed 0xtx2", body[0])
+	}
+	if body[0].ErrorMsg != "failed to submit" {
+		t.Errorf("error_msg = %q, want %q", body[0].ErrorMsg, "failed to submit")
+	}
+}

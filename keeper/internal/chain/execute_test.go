@@ -19,13 +19,14 @@ import (
 )
 
 type executeSwapRPC struct {
-	t        *testing.T
-	token0   common.Address
-	token1   common.Address
-	fee      uint32
-	gasLimit uint64
-	nonce    uint64
-	sentTx   *types.Transaction
+	t            *testing.T
+	token0       common.Address
+	token1       common.Address
+	fee          uint32
+	gasLimit     uint64
+	nonce        uint64
+	sentTx       *types.Transaction
+	estimateData []byte // calldata captured from the eth_estimateGas request
 }
 
 func (r *executeSwapRPC) Call(_ context.Context, call map[string]any, _ string) (hexutil.Bytes, error) {
@@ -59,7 +60,16 @@ func (r *executeSwapRPC) Call(_ context.Context, call map[string]any, _ string) 
 	}
 }
 
-func (r *executeSwapRPC) EstimateGas(_ context.Context, _ map[string]any) (hexutil.Uint64, error) {
+func (r *executeSwapRPC) EstimateGas(_ context.Context, call map[string]any) (hexutil.Uint64, error) {
+	dataHex, ok := call["data"].(string)
+	if !ok {
+		dataHex, ok = call["input"].(string)
+	}
+	if ok {
+		if data, err := hexutil.Decode(dataHex); err == nil {
+			r.estimateData = data
+		}
+	}
 	return hexutil.Uint64(r.gasLimit), nil
 }
 
@@ -239,6 +249,13 @@ func TestV4ExecuteSwapConfiguredTransactorSendsSignedTransaction(t *testing.T) {
 	}
 	if rpcAPI.sentTx.ChainId().Cmp(big.NewInt(11155111)) != 0 {
 		t.Fatalf("chain id = %s, want 11155111", rpcAPI.sentTx.ChainId())
+	}
+
+	// The draft-era PoolManager reads NEGATIVE amountSpecified as
+	// exact-input (issue #16), so the packed calldata must carry -amountIn.
+	args := decodeV4ExecuteSwap(t, rpcAPI.sentTx.Data())
+	if want := new(big.Int).Neg(tokenAmount(1)); args.amountSpecified.Cmp(want) != 0 {
+		t.Fatalf("amountSpecified = %s, want %s (negated exact-input amount)", args.amountSpecified, want)
 	}
 }
 

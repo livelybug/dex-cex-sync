@@ -24,28 +24,29 @@ import (
 
 // PoolEntry describes a single pool for the keeper to manage.
 type PoolEntry struct {
-	Address    string
-	Version    chain.PoolVersion
-	Pair       string
-	BaseToken  common.Address
-	QuoteToken common.Address
-	IsDerived  bool
+	Address     string
+	Version     chain.PoolVersion
+	Pair        string
+	BaseToken   common.Address
+	QuoteToken  common.Address
+	IsDerived   bool
 	DerivedFrom string
-	Client     chain.ChainClient
+	Client      chain.ChainClient
 }
 
 // Keeper orchestrates the main price monitoring and correction loop.
 type Keeper struct {
-	cfg         *config.Config
-	store       *db.Store
-	rpc         *ethclient.Client
-	ws          *monitor.WSClient
-	binance     *binance.Client
-	submitLoop  *executor.SubmitLoop
-	pools       []PoolEntry
-	privateKey  *ecdsa.PrivateKey
+	cfg        *config.Config
+	store      *db.Store
+	rpc        *ethclient.Client
+	ws         *monitor.WSClient
+	binance    *binance.Client
+	submitLoop *executor.SubmitLoop
+	pools      []PoolEntry
+	privateKey *ecdsa.PrivateKey
 
 	consecutiveFailures int
+	v4QuoteFailures     map[string]int
 	mu                  sync.Mutex
 }
 
@@ -73,7 +74,7 @@ func New(
 		}
 	}
 
-	submitLoop := executor.NewSubmitLoop(store)
+	submitLoop := executor.NewSubmitLoop(store, rpc)
 
 	pools := buildPoolEntries(cfg, chainClients)
 
@@ -259,17 +260,20 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 		pp, err := pool.Client.GetPoolPrice(ctx, common.HexToAddress(pool.Address))
 		if err != nil {
 			log.Printf("WARN: get pool price %s (%s v%s): %v", pool.Pair, pool.Address, pool.Version, err)
+			if pool.Version == chain.VersionV4 {
+				k.noteV4QuoteFailure(ctx, pool)
+			}
 			continue
 		}
 		poolPrices[pool.Address] = pp
 
 		snapshotConfigs = append(snapshotConfigs, monitor.PoolConfig{
-			Address:    pool.Address,
-			Version:    string(pool.Version),
-			Pair:       pool.Pair,
-			BaseToken:  pool.BaseToken,
-			QuoteToken: pool.QuoteToken,
-			IsDerived:  pool.IsDerived,
+			Address:     pool.Address,
+			Version:     string(pool.Version),
+			Pair:        pool.Pair,
+			BaseToken:   pool.BaseToken,
+			QuoteToken:  pool.QuoteToken,
+			IsDerived:   pool.IsDerived,
 			DerivedFrom: pool.DerivedFrom,
 		})
 
@@ -289,7 +293,7 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 
 		// Calculate deviation
 		var deviation float64
-if pool.IsDerived {
+		if pool.IsDerived {
 			derivedPrice, err := monitor.DerivedPrice(
 				binancePrices["ETHUSDT"],
 				binancePrices["BTCUSDT"],
@@ -303,19 +307,16 @@ if pool.IsDerived {
 				continue
 			}
 			deviation = monitor.CalculateDeviation(chainPrice, derivedPrice)
-			// If the deployed pool was initialized with inverted price direction
-			// (e.g. deploy-v4.ts used ethPrice/btcPrice instead of btcPrice/ethPrice),
-			// chainPrice will be the inverse. Detect ratio >10x divergence and
-			// use the opposite PriceXPerY direction.
-			if ratio := chainPrice / derivedPrice; ratio > 10 || ratio < 0.1 {
-				log.Printf("inverted pool detected: pair=%s ratio=%.2f, trying opposite price direction", pool.Pair, ratio)
-				if pp.Token0 == pool.BaseToken {
-					chainPrice, _ = pp.Price1Per0.Float64()
-				} else {
-					chainPrice, _ = pp.Price0Per1.Float64()
-				}
-				deviation = monitor.CalculateDeviation(chainPrice, derivedPrice)
-				log.Printf("adjusted chainPrice=%.6f deviation=%.6f%%", chainPrice, deviation*100)
+			// A pool seeded with an inverted price (v4 eth_btc: in-pool 1 ETH =
+			// 35.3 BTC vs derived ≈ 0.0295 BTC/ETH) shows up as a huge but
+			// correctly-signed quote-per-base deviation: the raw deviation
+			// already says "sell the overpriced base". Do NOT flip the price
+			// orientation here — the flipped ETH-per-BTC compared against the
+			// BTC-per-ETH target mismatches units and used to invert the
+			// correction direction so no candidate could ever land (issue #34).
+			// Fully repairing an inverted pool needs a deploy-side re-seed.
+			if inverted, ratio := monitor.PriceInversion(chainPrice, derivedPrice); inverted {
+				monitor.WarnInvertedOnce(pool.Pair, pool.Address, string(pool.Version), chainPrice, derivedPrice, ratio)
 			}
 			log.Printf("deviation debug: pair=%s version=%s isDerived=true ethUSDT=%.2f btcUSDT=%.2f derivedRef=%.10f chainPrice=%.10f deviation=%.6f%%",
 				pool.Pair, pool.Version, binancePrices["ETHUSDT"], binancePrices["BTCUSDT"], derivedPrice, chainPrice, deviation*100)
@@ -335,32 +336,36 @@ if pool.IsDerived {
 				pool.Pair, pool.Version, binanceSymbol, binancePrice, chainPrice, deviation*100, pool.BaseToken.Hex())
 		}
 
-		snapshotConfigs = append(snapshotConfigs, monitor.PoolConfig{
-			Address:    pool.Address,
-			Version:    string(pool.Version),
-			Pair:       pool.Pair,
-			BaseToken:  pool.BaseToken,
-			QuoteToken: pool.QuoteToken,
-			IsDerived:  pool.IsDerived,
-			DerivedFrom: pool.DerivedFrom,
-		})
-
 		// Check if correction needed
 		if !monitor.IsOverThreshold(deviation) {
 			log.Printf("deviation %.4f%% for %s within threshold, skipping", deviation*100, pool.Pair)
 			continue
 		}
 
+		// A correction for this pool is already broadcast and unmined: skip
+		// instead of queueing a duplicate sized against pre-swap state (#48).
+		if k.submitLoop.IsInFlight(common.HexToAddress(pool.Address)) {
+			log.Printf("correction already in flight for %s (%s), skipping", pool.Pair, pool.Address)
+			continue
+		}
+
 		log.Printf("deviation %.4f%% for %s exceeds threshold, will correct", deviation*100, pool.Pair)
 
 		// Determine correction direction
-		tokenIn, _ := executor.DetermineDirection(deviation, pool.BaseToken, pool.QuoteToken)
+		tokenIn, isSellBase := executor.DetermineDirection(deviation, pool.BaseToken, pool.QuoteToken)
 
-		// Compute reserve limit in token units expected by search.go.
-		reserveLimit := computeReserveLimit(pp, tokenIn, pool)
+		// Cap the correction at a fraction of the pool's live depth
+		// (issue #38): SearchConfig.ReserveLimitFraction of the input side's
+		// reserve, so no single correction can drain a pool side even if the
+		// search (or a future regression) mis-sizes it.
+		searchCfg := executor.DefaultSearchConfig()
+		reserveLimit := k.poolDepthLimit(ctx, pool, pp, tokenIn, searchCfg.ReserveLimitFraction)
+		if reserveLimit == nil {
+			continue
+		}
 
 		// Compute target price
-var targetPrice float64
+		var targetPrice float64
 		if pool.IsDerived {
 			targetPrice, _ = monitor.DerivedPrice(
 				binancePrices["ETHUSDT"],
@@ -381,27 +386,31 @@ var targetPrice float64
 			pool.Client,
 			common.HexToAddress(pool.Address),
 			tokenIn,
+			isSellBase,
 			targetPrice,
 			reserveLimit,
-			executor.DefaultSearchConfig(),
+			searchCfg,
 		)
 		if err != nil {
 			log.Printf("WARN: search optimal amount for %s: %v", pool.Pair, err)
+			if pool.Version == chain.VersionV4 {
+				k.noteV4QuoteFailure(ctx, pool)
+			}
 			continue
 		}
 
-			// Submit correction
-			task := &executor.CorrectionTask{
-				PoolAddress:   common.HexToAddress(pool.Address),
-				PoolVersion:   string(pool.Version),
-				TokenIn:       tokenIn,
-				AmountIn:      result.AmountIn,
-				MinAmountOut:  result.Quote.AmountOut,
-				Trader:        pool.Client,
-				DetectedPrice: poolPriceToFloat(pp, pool),
-				TargetPrice:   targetPrice,
-				Deviation:     deviation,
-			}
+		// Submit correction
+		task := &executor.CorrectionTask{
+			PoolAddress:   common.HexToAddress(pool.Address),
+			PoolVersion:   string(pool.Version),
+			TokenIn:       tokenIn,
+			AmountIn:      result.AmountIn,
+			MinAmountOut:  result.Quote.AmountOut,
+			Trader:        pool.Client,
+			DetectedPrice: poolPriceToFloat(pp, pool),
+			TargetPrice:   targetPrice,
+			Deviation:     deviation,
+		}
 
 		if err := k.submitLoop.Submit(task); err != nil {
 			log.Printf("WARN: submit correction for %s: %v", pool.Pair, err)
@@ -422,7 +431,7 @@ var targetPrice float64
 var binancePairMap = map[string]string{
 	"btc_usdt": "BTCUSDT",
 	"eth_usdt": "ETHUSDT",
-	"eth_btc": "ETHBTC",
+	"eth_btc":  "ETHBTC",
 }
 
 func (k *Keeper) fetchBinancePrices(ctx context.Context) (map[string]float64, error) {
@@ -465,27 +474,165 @@ func (k *Keeper) checkStartup(ctx context.Context) error {
 		return fmt.Errorf("insufficient ETH for gas: have %s wei, need 1 ETH", balance.String())
 	}
 
+	if err := checkContractsHaveCode(ctx, k.rpc, k.cfg); err != nil {
+		return fmt.Errorf("contract code check: %w", err)
+	}
+
+	if err := checkV4PoolsLiquidity(ctx, k.pools); err != nil {
+		return fmt.Errorf("v4 liquidity check: %w", err)
+	}
+
 	log.Printf("Startup check passed: ETH balance = %s wei", balance.String())
 	return nil
 }
 
-func computeReserveLimit(pp *chain.PoolPrice, tokenIn common.Address, pool PoolEntry) *big.Int {
-	quoteLimit := new(big.Int).Mul(big.NewInt(1_000_000), big.NewInt(1e18)) // 10% of 10M USDT floor
-	if tokenIn == pool.QuoteToken {
-		return quoteLimit
+// codeCaller is the subset of ethclient.Client needed to check contract code.
+type codeCaller interface {
+	CodeAt(ctx context.Context, contract common.Address, blockNumber *big.Int) ([]byte, error)
+}
+
+// checkContractsHaveCode fails if any configured contract address holds no
+// bytecode. Calls to code-less addresses return empty data instead of erroring,
+// which is how the dead quoter addresses of issue #15 hid for weeks.
+func checkContractsHaveCode(ctx context.Context, caller codeCaller, cfg *config.Config) error {
+	contracts := []struct{ name, address string }{
+		{"v2Factory", cfg.UniswapV2.Factory},
+		{"v2Router", cfg.UniswapV2.Router},
+		{"v3Factory", cfg.UniswapV3.Factory},
+		{"v3Quoter", cfg.UniswapV3.QuoterV2},
+		{"v3Router", cfg.UniswapV3.SwapRouter},
+		{"v4PoolManager", cfg.UniswapV4.PoolManager},
+		{"v4Quoter", cfg.UniswapV4.Quoter},
+		{"v4Router", cfg.UniswapV4.SwapRouter},
 	}
-	if tokenIn != pool.BaseToken || pp == nil {
-		return big.NewInt(0)
+	for _, c := range contracts {
+		addr := common.HexToAddress(c.address)
+		code, err := caller.CodeAt(ctx, addr, nil)
+		if err != nil {
+			return fmt.Errorf("eth_getCode %s: %w", c.name, err)
+		}
+		if len(code) == 0 {
+			return fmt.Errorf("%s %s has no contract code; check deploy/contracts.json", c.name, addr.Hex())
+		}
+	}
+	return nil
+}
+
+// checkV4PoolsLiquidity fails startup when any monitored V4 pool reports zero
+// or unreadable liquidity. V4 pools were once deployed price-only with no
+// liquidity and every quote/swap reverted NotEnoughLiquidity (issue #16), so
+// the keeper refuses to run instead of skipping the pool.
+func checkV4PoolsLiquidity(ctx context.Context, pools []PoolEntry) error {
+	for _, pool := range pools {
+		if pool.Version != chain.VersionV4 {
+			continue
+		}
+		reader, ok := pool.Client.(chain.LiquidityReader)
+		if !ok {
+			return fmt.Errorf("v4 pool %s (%s) client does not implement chain.LiquidityReader; this is a programming error", pool.Address, pool.Pair)
+		}
+		liquidity, err := reader.GetLiquidity(ctx, common.HexToAddress(pool.Address))
+		if err != nil {
+			return fmt.Errorf("read liquidity for v4 pool %s (%s): %w", pool.Address, pool.Pair, err)
+		}
+		if liquidity == nil || liquidity.Sign() == 0 {
+			log.Printf("ERROR: v4 pool %s (%s) has zero liquidity; refusing to start (issue #16)", pool.Address, pool.Pair)
+			return fmt.Errorf("v4 pool %s (%s) has zero liquidity; seed it before running the keeper (issue #16)", pool.Address, pool.Pair)
+		}
+	}
+	return nil
+}
+
+// v4LiquidityRecheckFailures is the number of failed V4 quotes (pool price or
+// optimal-amount search) after which the keeper re-reads that pool's liquidity
+// once at runtime. Liquidity pulled while the keeper runs freezes V4 slot0
+// (issue #16): prices keep serving the frozen value while every quote reverts,
+// so the re-check names the root cause explicitly.
+const v4LiquidityRecheckFailures = 3
+
+// noteV4QuoteFailure counts a failed V4 quote for a pool and, once
+// v4LiquidityRecheckFailures failures have accumulated, re-reads the pool's
+// liquidity once, logging the issue #16 wording when it reads zero. The streak
+// counter resets after each probe, so the extra call happens at most once per
+// v4LiquidityRecheckFailures failed quotes, not on every block.
+func (k *Keeper) noteV4QuoteFailure(ctx context.Context, pool PoolEntry) {
+	k.mu.Lock()
+	if k.v4QuoteFailures == nil {
+		k.v4QuoteFailures = make(map[string]int)
+	}
+	k.v4QuoteFailures[pool.Address]++
+	failures := k.v4QuoteFailures[pool.Address]
+	if failures < v4LiquidityRecheckFailures {
+		k.mu.Unlock()
+		return
+	}
+	k.v4QuoteFailures[pool.Address] = 0
+	k.mu.Unlock()
+
+	reader, ok := pool.Client.(chain.LiquidityReader)
+	if !ok {
+		return // the startup guard already rejects V4 clients without the reader
+	}
+	liquidity, err := reader.GetLiquidity(ctx, common.HexToAddress(pool.Address))
+	if err != nil {
+		log.Printf("WARN: re-check liquidity for v4 pool %s (%s): %v", pool.Address, pool.Pair, err)
+		return
+	}
+	if liquidity == nil || liquidity.Sign() == 0 {
+		log.Printf("ERROR: v4 pool %s (%s) has zero liquidity; seed it before running the keeper (issue #16)", pool.Address, pool.Pair)
+	}
+}
+
+// poolDepthLimit computes the depth cap for one correction: at most fraction
+// of the input side's live reserve, read through the client's ReserveReader
+// capability. It returns nil (after logging) when the depth cannot be read or
+// leaves no headroom — the keeper then skips the correction rather than trade
+// a size it cannot bound (issue #38).
+func (k *Keeper) poolDepthLimit(ctx context.Context, pool PoolEntry, pp *chain.PoolPrice, tokenIn common.Address, fraction float64) *big.Int {
+	reader, ok := pool.Client.(chain.ReserveReader)
+	if !ok {
+		log.Printf("WARN: pool %s (%s v%s) client does not implement chain.ReserveReader; skipping correction", pool.Pair, pool.Address, pool.Version)
+		return nil
+	}
+	reserves, err := reader.GetReserves(ctx, common.HexToAddress(pool.Address))
+	if err != nil {
+		log.Printf("WARN: get reserves for %s: %v", pool.Pair, err)
+		return nil
 	}
 
-	price := poolPriceToFloat(pp, pool)
-	if price <= 0 {
-		return big.NewInt(0)
+	var reserveIn *big.Int
+	switch tokenIn {
+	case pp.Token0:
+		reserveIn = reserves.Reserve0
+	case pp.Token1:
+		reserveIn = reserves.Reserve1
+	default:
+		log.Printf("WARN: tokenIn %s is not a side of pool %s; skipping correction", tokenIn.Hex(), pool.Pair)
+		return nil
 	}
 
-	limitFloat := new(big.Float).Quo(new(big.Float).SetInt(quoteLimit), big.NewFloat(price))
-	limitInt, _ := limitFloat.Int(nil)
-	return limitInt
+	limit := computeReserveLimit(reserveIn, fraction)
+	if limit.Sign() <= 0 {
+		log.Printf("WARN: pool %s input-side depth %s wei leaves no correction headroom at fraction %g; skipping correction", pool.Pair, reserveIn, fraction)
+		return nil
+	}
+	log.Printf("reserve limit: pair=%s tokenIn side reserve=%s wei fraction=%g cap=%s wei", pool.Pair, reserveIn, fraction, limit)
+	return limit
+}
+
+// computeReserveLimit caps a single correction at a fraction of the input
+// side's live reserve (issue #38), replacing the fixed 1M-quote-token budget
+// that bore no relation to the toy pools' ~0.01 BTC / ~0.1 ETH depth. Capping
+// the input also bounds the output draw — a constant-product swap of f·x
+// draws at most f/(1+f) of the output side — so no single correction can
+// drain either side even if the search mis-sizes it.
+func computeReserveLimit(reserveIn *big.Int, fraction float64) *big.Int {
+	if reserveIn == nil || reserveIn.Sign() <= 0 || !(fraction > 0) {
+		return big.NewInt(0)
+	}
+	frac := new(big.Rat).SetFloat64(fraction)
+	limit := new(big.Int).Mul(reserveIn, frac.Num())
+	return limit.Div(limit, frac.Denom())
 }
 
 func (k *Keeper) v2PoolAddrs() []string {

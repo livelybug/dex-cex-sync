@@ -93,7 +93,7 @@ WebSocket newHeads → M3 价格监控 → M4 修正执行 → M5 链上交互
                    M6 事件索引 ← V2 Swap 事件 → swap_events
 ```
 
-关键参数：Binance REST 轮询（每区块），重试 3 次/连续 10 次失败 crash，argmin(亏损) 修正算法，sqrtPriceLimitX96 硬止损。
+关键参数：Binance REST 轮询（每区块），重试 3 次/连续 10 次失败 crash，修正搜索为 1e12 wei 起步倍增找偏差符号交叉 + 二分细化（#34），sqrtPriceLimitX96 硬止损。
 
 ## API 端点（M6）
 

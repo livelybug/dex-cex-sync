@@ -24,6 +24,9 @@ type V2Client struct {
 	tx      transactorConfig
 }
 
+// V2Client also implements the optional ReserveReader capability.
+var _ ReserveReader = (*V2Client)(nil)
+
 // NewV2Client creates a new Uniswap V2 client.
 func NewV2Client(rpc *ethclient.Client, factory, router common.Address) *V2Client {
 	return &V2Client{rpc: rpc, factory: factory, router: router}
@@ -89,6 +92,29 @@ func (c *V2Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 	}
 
 	return price, nil
+}
+
+// GetReserves returns the pair's getReserves() values, aligned with the
+// token0/token1 orientation GetPoolPrice reports.
+func (c *V2Client) GetReserves(ctx context.Context, poolAddress common.Address) (*Reserves, error) {
+	pairABI, err := abi.JSON(strings.NewReader(v2PairABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse V2 pair ABI: %w", err)
+	}
+
+	var result struct {
+		Reserve0           *big.Int
+		Reserve1           *big.Int
+		BlockTimestampLast uint32
+	}
+	if err := c.callContract(ctx, poolAddress, pairABI, "getReserves", &result); err != nil {
+		return nil, fmt.Errorf("failed to get reserves for pool %s: %w", poolAddress.Hex(), err)
+	}
+
+	log.Printf("V2 GetReserves: pool=%s reserve0=%s reserve1=%s",
+		poolAddress.Hex(), result.Reserve0.String(), result.Reserve1.String())
+
+	return &Reserves{Reserve0: result.Reserve0, Reserve1: result.Reserve1}, nil
 }
 
 // QuoteSwap simulates a swap through the V2 router.

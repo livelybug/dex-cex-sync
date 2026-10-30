@@ -75,10 +75,10 @@
 
 ### Keeper 修正算法（M4）
 
-- 目标：argmin(亏损)，即选择能将价格修到 ±1% 以内且亏损最小的 swap 量
-- 所有 candidate amount 都亏钱时，仍执行最小量修正
+- 目标：选择能将价格修到 ±1% 以内且尽量贴近目标价的 swap 量（#34 起不再按亏损最小 argmin）
+- 无候选落进 ±1% 时放弃本轮并报错，报错区分 quotes 全部失败与落在窗口外（#34）
 - 使用 Uniswap Quoter 合约 `eth_call` 模拟不同 swap size 的预期结果
-- 二分搜索 candidate amounts（1, 2, 4, 8... BTC-Beta 等）
+- candidate amounts 从 1e12 wei 起步 ×2 倍增，偏差符号翻转后在两档间二分细化（#34）
 - `sqrtPriceLimitX96` 作为硬止损，防止 overshoot
 - V2 使用 x*y=k 恒定乘积公式精确反算
 - Binance REST API 轮询（每区块），不使用 WebSocket

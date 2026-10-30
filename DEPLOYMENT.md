@@ -171,6 +171,109 @@ The only deployment that involves nginx is `docker compose up` in [deploy/](depl
 
 ---
 
+## 11. Deploy Keeper to Cloudflare Containers
+
+Always-awake hosted keeper at `https://dex-keeper.livelybug.workers.dev`. Requires the Workers Paid plan (Containers have no free tier), `npx wrangler login`, and a running Docker daemon (wrangler builds the keeper image locally).
+
+```bash
+cd cloudflare
+npm install
+npx wrangler deploy   # one command: builds ../keeper/Dockerfile, pushes the image, deploys the Worker
+```
+
+First deploy only — set the three Worker secrets (values from `deploy/.env`), then hit the URL once so the container starts with them:
+
+```bash
+printf '%s' "$PRIVATE_KEY"      | npx wrangler secret put PRIVATE_KEY
+printf '%s' "$SEPOLIA_RPC_URL"  | npx wrangler secret put SEPOLIA_RPC_URL
+printf '%s' "$SEPOLIA_WS_URL"   | npx wrangler secret put SEPOLIA_WS_URL
+curl https://dex-keeper.livelybug.workers.dev/api/keeper-status
+```
+
+How it works:
+
+- `cloudflare/src/index.ts` proxies every request to the single container instance (`max_instances: 1`; the keeper holds a private key and must never run twice) and overrides `onActivityExpired()` so the container never sleeps — the keeper's outbound WebSocket does not count as inbound activity.
+- The Worker secrets are passed into the container as env vars and override the baked `deploy/config.json` (same precedence as docker-compose).
+- `deploy/config.json` + `deploy/contracts.json` are baked into the image (`keeper/Dockerfile`); the local docker-compose flow still volume-mounts its own copies over them.
+- SQLite lives on the container's ephemeral disk (`/data/keeper.db`); Cloudflare Containers have no volumes. Data persists while the instance runs and resets on image redeploy or host migration (accepted tradeoff, 2026-10-13).
+
+Managing the deployed container — `deploy/cloudflare-keeper.sh`:
+
+| Command | Action |
+|---------|--------|
+| `./deploy/cloudflare-keeper.sh status` | Show container app + instance state and the live `/api/keeper-status` output (probes the API only when an instance is running — status never wakes a stopped container) |
+| `./deploy/cloudflare-keeper.sh stop` | Stop the running instance via the authenticated `/admin/stop` endpoint — the container application stays deployed |
+| `./deploy/cloudflare-keeper.sh start` | Wake the container (any request auto-starts it) and wait until the keeper answers |
+| `./deploy/cloudflare-keeper.sh restart` | stop + start |
+
+`stop` authenticates with the `ADMIN_TOKEN` Worker secret, read from `deploy/.env` (or the `ADMIN_TOKEN` environment variable); set it once with `openssl rand -hex 32` and `wrangler secret put ADMIN_TOKEN`. `status` needs `npx wrangler login`. Stop/start needs no Docker or image rebuild, but every stop→start cycle resets SQLite history (ephemeral disk, see above); Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15). Note: Durable Objects keep running old class code until restarted, so a shim code change only takes effect after a container restart (stop, then start).
+
+---
+
+## 12. 2026-10-17 — Issue #16: V4 liquidity seeded, V4SwapRouter replaced
+
+All three V4 pools were seeded with full-range liquidity (tick −887220…887220)
+through a newly deployed `V4LiquidityRouter`, and the `V4SwapRouter` was
+redeployed with the draft-era settle bug fixed. Every tx below was sent by the
+token-owner/keeper EOA `0x338cC641Ef5c36B13A5425b25778E802b9cd51d3`, all status=1.
+
+### New contracts (owner = deployer = keeper EOA)
+
+| Contract | Address | Deploy tx | Block | Gas |
+|----------|---------|-----------|-------|-----|
+| V4LiquidityRouter | `0xF361747dB4708c66D5AAc8B854a069741E4a3875` | `0x2a0a41966ccf788273b01d8f24bf4ea475c6103fbc897cf95ef715cc4156228e` | 11933749 | 6,337,412 |
+| V4SwapRouter (new) | `0xbA4FbC0A23C0790bAfca46cF2007f61c6e7b8290` | `0x6002267aae5a020122c263c796a2be14116424b2fd9c9539c135a23ebb156564` | 11933752 | 6,777,482 |
+
+> **Deprecated:** the old V4SwapRouter
+> `0x8F32a565C39e60fa7A0cb4C78d54373b485f9511` is dead — its `_settleCurrency`
+> uses the draft-era `settle()` pattern that reverts (`0x5212cba1`) on every
+> ERC20 swap once liquidity exists, so V4 corrections were impossible. Do not
+> use it. The keeper reads `v4SwapRouter` from `deploy/contracts.json` at
+> startup, so it picks up `0xbA4F…8290` on restart — no config change needed.
+
+### Approvals to the new V4SwapRouter (max allowance, for keeper corrections)
+
+| Token | Tx | Block | Gas |
+|-------|----|-------|-----|
+| BTC-Beta | `0x0f6c37f91fcf15623d4c140b8ee7d08b065612d4dae3adc2ee692109dee74f90` | 11933758 | 128,626 |
+| USDT-Beta | `0x360eccc0060e1418798ab0ffbaf69ad36df54fa45f32e2395a76ad827b7414a3` | 11933759 | 128,626 |
+| ETH-Beta | `0x7e7465b9e18fad4fdc966052bea1cccb00c89cf79a2c0a7845146fe2e9d02e0f` | 11933760 | 128,626 |
+
+### Seeding (desired 0.01 BTCB / 0.1 ETHB / 2000 USDTB per side; L = min(L0, L1))
+
+Only the binding side spends its full desired amount; "spent" below is what
+actually left the signer (from the on-chain Transfer events).
+
+| Pool | L | Actually spent | Seed tx | Block | Gas |
+|------|---|----------------|---------|-------|-----|
+| btcUsdt (BTCB/USDTB) | 2847755256337875992 | 0.01 BTCB + 810.971 USDTB | `0xc992f143fe0ceb405b73298ae7b9343883bd00457d1fa759b5237076627bcc4a` | 11933765 | 1,022,693 |
+| ethUsdt (ETHB/USDTB) | 4793412145851846174 | 0.1 ETHB + 229.768 USDTB | `0x99f6c265474ff1c431bab8d59d5b03b9a40d28204b1fa995d8be4ca9d7ed7e9d` | 11933768 | 924,706 |
+| ethBtc (BTCB/ETHB) | 1683224755773438 | 0.01 BTCB + 0.000283324557844856 ETHB | `0xdc2981f7479963696497f2be7e2d846335d6cc03fb543b671a222ca10fee2528` | 11933772 | 826,774 |
+
+Verified read-only against the public RPC
+(`https://ethereum-sepolia-rpc.publicnode.com`): all three pools report
+liquidity > 0 and the V4 quoter's `quoteExactInputSingle` succeeds in both
+directions → `V4 LIQUIDITY VERIFICATION PASSED`. The issue #16 symptom
+(quoter revert `NotEnoughLiquidity`) is gone.
+
+### Gas total
+
+14 txs in blocks 11933749–11933772 (the 8 above + 6 approval txs the seed
+script sent to the V4LiquidityRouter, 476,148 gas): **16,751,093 gas total,
+0.0067775 ETH in fees**. Signer ETH balance afterwards: **0.0415636 ETH**.
+
+### Keeper notes
+
+- Restart the keeper to pick up the new `v4SwapRouter` — chain addresses are
+  loaded from `deploy/contracts.json` at startup.
+- Keeper startup now **refuses to run** (fatal) if any monitored V4 pool has
+  zero liquidity, instead of skip-and-warn (issue #16).
+- `contracts/pools.json` v4 entries were migrated from legacy poolId strings
+  to the object shape (`currency0`/`currency1`/`fee`/`tick_spacing`/`hooks`,
+  same as `deploy/contracts.json`); the derived poolIds are unchanged.
+
+---
+
 ## Script Reference
 
 ```
@@ -181,10 +284,17 @@ contracts/scripts/
   export-config.ts          → Step 6: write contracts.json (chain addresses)
   export-keeper-config.ts   → Step 6: write config.json (runtime settings)
   deploy-v4-swap-router.ts → Step 7: V4SwapRouter deployment
+  deploy-v4-liquidity-router.ts → Step 7: V4LiquidityRouter deployment
+  seed-v4-liquidity.ts      → Step 7: seed V4 pools with full-range liquidity
+  verify-v4-liquidity.ts    → Step 7: verify V4 pool health (liquidity + quotes)
   burn-lp.ts                → Step 8: LP burn
   check-balances.ts         → Step 9: verify token/LP balances
   check-pool-state.ts       → Step 9: verify pool initialization
 ```
+
+The three V4 liquidity scripts are re-run from `contracts/` via
+`npm run deploy-v4-liquidity-router`, `npm run seed-v4-liquidity`,
+`npm run verify-v4-liquidity`.
 
 ---
 
@@ -220,9 +330,10 @@ V3:
   ETHB/BTCB   0x3562a2cBdD65999fC3e112Dd67eEFb0e78ac213e
 
 V4:
-  PoolManager  0xE03A1074c86CFeDd5C142C4F04F1a1536e203543
-  Quoter        0x52f0A55671Be5e9F27b0eeB4de1D78898fdf5e0B
-  SwapRouter    0x8F32a565C39e60fa7A0cb4C78d54373b485f9511
+  PoolManager       0xE03A1074c86CFeDd5C142C4F04F1a1536e203543
+  Quoter            0x61b3f2011a92d183c7dbadbda940a7555ccf9227
+  SwapRouter        0xbA4FbC0A23C0790bAfca46cF2007f61c6e7b8290  (0x8F32…9511 deprecated 2026-10-17)
+  LiquidityRouter   0xF361747dB4708c66D5AAc8B854a069741E4a3875
 
 Keeper:
   Address  0x338cC641Ef5c36B13A5425b25778E802b9cd51d3

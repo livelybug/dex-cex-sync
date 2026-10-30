@@ -46,6 +46,20 @@ type V4Client struct {
 	tx          transactorConfig
 }
 
+// V4Client also implements the optional LiquidityReader and ReserveReader
+// capabilities.
+var (
+	_ LiquidityReader = (*V4Client)(nil)
+	_ ReserveReader   = (*V4Client)(nil)
+)
+
+// V4PoolStateLiquiditySlotOffset is the word offset of Pool.State.liquidity
+// within a pool's storage region: the draft-era PoolManager layout is
+// {slot0, feeGrowthGlobal0X128, feeGrowthGlobal1X128, liquidity, ...} so
+// liquidity lives at base + 3. It is pinned by the contracts anvil-fork
+// E2E harness (issue #16).
+const V4PoolStateLiquiditySlotOffset uint = 3
+
 // NewV4Client creates a new Uniswap V4 client.
 // poolKeys maps pool IDs (addresses derived from keccak256(PoolKey)) to their PoolKey structs.
 // swapRouter is the V4SwapRouter contract address that implements unlock/settle/take.
@@ -83,7 +97,7 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		poolAddress.Hex(), poolKey.Currency0.Hex(), poolKey.Currency1.Hex(),
 		poolKey.Fee.Int64(), poolKey.TickSpacing.Int64(), poolKey.Hooks.Hex())
 
-	slot0Data, err := c.readSlot0ViaExtsload(ctx, poolKey)
+	slot0Data, err := c.readPoolStateSlot(ctx, poolKey, 0)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read slot0 for pool %s: %w", poolAddress.Hex(), err)
 	}
@@ -112,11 +126,7 @@ func (c *V4Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 		log.Printf("V4 GetPoolPrice: WARN pool=%s sqrtPriceX96 is ZERO — pool may not be initialized or slot computation is wrong", poolAddress.Hex())
 	}
 
-	sqrtPriceX96Float := new(big.Float).SetInt(sqrtPriceX96)
-	q96 := new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), 96))
-
-	ratio := new(big.Float).Quo(sqrtPriceX96Float, q96)
-	price0Per1 := new(big.Float).Mul(ratio, ratio)
+	price0Per1 := sqrtX96ToPrice(sqrtPriceX96)
 
 	var price1Per0 *big.Float
 	if price0Per1.Cmp(big.NewFloat(0)) > 0 {
@@ -156,22 +166,143 @@ func signExtend24Bit(val *big.Int) *big.Int {
 	return new(big.Int).Set(val)
 }
 
-// readSlot0ViaExtsload reads the slot0 storage word from V4 PoolManager.
+// GetLiquidity returns the pool's active in-range liquidity via the
+// LiquidityReader capability. The draft-era Sepolia PoolManager exposes no
+// getLiquidity(bytes32) view, so the liquidity word is read with extsload at
+// poolStateSlot + V4PoolStateLiquiditySlotOffset.
+func (c *V4Client) GetLiquidity(ctx context.Context, poolIDAddress common.Address) (*big.Int, error) {
+	poolKey, ok := c.poolKeys[poolIDAddress]
+	if !ok {
+		return nil, fmt.Errorf("V4 GetLiquidity: no pool key for %s", poolIDAddress.Hex())
+	}
+
+	word, err := c.readPoolStateSlot(ctx, poolKey, V4PoolStateLiquiditySlotOffset)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read liquidity slot for pool %s: %w", poolIDAddress.Hex(), err)
+	}
+
+	liquidity := liquidityFromStateWord(word)
+	log.Printf("V4 GetLiquidity: pool=%s liquidity=%s", poolIDAddress.Hex(), liquidity.String())
+	return liquidity, nil
+}
+
+// liquidityFromStateWord extracts the uint128 pool liquidity from a raw
+// 32-byte Pool.State storage word. Liquidity is a uint128 occupying the low
+// 128 bits of the word, so the value is masked to the low 128 bits — this
+// enforces the type width and keeps any stray upper bits from inflating it.
+func liquidityFromStateWord(word []byte) *big.Int {
+	mask128 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))
+	return new(big.Int).And(new(big.Int).SetBytes(word), mask128)
+}
+
+// TickMath's full-range sqrt-price bounds as raw X96 integers: the ±887220
+// tick range a full-range position spans covers every price a pool can take.
+var (
+	v4MinSqrtRatio = big.NewInt(4295128739) // TickMath.MIN_SQRT_RATIO
+	v4MaxSqrtRatio = func() *big.Int {
+		v, _ := new(big.Int).SetString("1461446703485210103287273052203988822378723970342", 10)
+		return v // TickMath.MAX_SQRT_RATIO
+	}()
+)
+
+// fullRangeReserves returns the per-currency in-range amounts implied by a
+// pool's active liquidity and current sqrtPriceX96 for a full-range position
+// (tickLower/Upper = ±887220, the shape the V4 seeder writes):
+//
+//	amount0 = L · 2^96 · (MAX_SQRT − s) / (s · MAX_SQRT)
+//	amount1 = L · (s − MIN_SQRT) / 2^96
+//
+// A price outside the bounds (or zero liquidity) clamps the offending side to
+// zero — the keeper's cap then blocks corrections rather than guessing a size.
+//
+// Shared with V3's GetReserves (issue #48): the same expressions give a
+// concentrated pool's virtual depth — the L/√P and L·√P that set in-range
+// price impact — regardless of how narrow the seeded position is.
+func fullRangeReserves(liquidity, sqrtPriceX96 *big.Int) (amount0, amount1 *big.Int) {
+	amount0, amount1 = big.NewInt(0), big.NewInt(0)
+	if liquidity == nil || liquidity.Sign() <= 0 || sqrtPriceX96 == nil || sqrtPriceX96.Sign() <= 0 {
+		return amount0, amount1
+	}
+
+	q96 := new(big.Int).Lsh(big.NewInt(1), 96)
+
+	if sqrtPriceX96.Cmp(v4MaxSqrtRatio) < 0 {
+		// L · 2^96 · (Smax − s) / (s · Smax)
+		num := new(big.Int).Sub(v4MaxSqrtRatio, sqrtPriceX96)
+		num.Mul(num, q96)
+		num.Mul(num, liquidity)
+		den := new(big.Int).Mul(sqrtPriceX96, v4MaxSqrtRatio)
+		amount0.Div(num, den)
+	}
+	if sqrtPriceX96.Cmp(v4MinSqrtRatio) > 0 {
+		// L · (s − Smin) / 2^96
+		amount1.Sub(sqrtPriceX96, v4MinSqrtRatio)
+		amount1.Mul(amount1, liquidity)
+		amount1.Div(amount1, q96)
+	}
+	return amount0, amount1
+}
+
+// GetReserves returns the pool's per-currency depth derived from its live
+// liquidity word and slot0 price via fullRangeReserves. This is the V4 arm of
+// the ReserveReader capability and the issue-#38 design decision: all V4
+// pools share one PoolManager, so balanceOf(PoolManager) per currency
+// conflates every pool using that currency — in this deployment BTC, ETH and
+// USDT each back two V4 pools, so balance attribution never applies. The
+// seeded pools hold a single full-range position (seed-v4-liquidity.ts, ticks
+// ±887220), whose active liquidity plus the current sqrt price fully
+// determine each side's in-range amount.
+//
+// Reserve0 is the currency0 side, matching GetPoolPrice's Token0 (V4 requires
+// currency0 < currency1; the sort below is the same defensive guard
+// GetPoolPrice applies).
+func (c *V4Client) GetReserves(ctx context.Context, poolIDAddress common.Address) (*Reserves, error) {
+	poolKey, ok := c.poolKeys[poolIDAddress]
+	if !ok {
+		return nil, fmt.Errorf("V4 GetReserves: no pool key for %s", poolIDAddress.Hex())
+	}
+
+	slot0Word, err := c.readPoolStateSlot(ctx, poolKey, 0)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read slot0 for pool %s: %w", poolIDAddress.Hex(), err)
+	}
+	liquidityWord, err := c.readPoolStateSlot(ctx, poolKey, V4PoolStateLiquiditySlotOffset)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read liquidity for pool %s: %w", poolIDAddress.Hex(), err)
+	}
+
+	// slot0 packs sqrtPriceX96 in the low 160 bits (see GetPoolPrice).
+	mask160 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 160), big.NewInt(1))
+	sqrtPriceX96 := new(big.Int).And(new(big.Int).SetBytes(slot0Word), mask160)
+	liquidity := liquidityFromStateWord(liquidityWord)
+
+	amount0, amount1 := fullRangeReserves(liquidity, sqrtPriceX96)
+
+	if poolKey.Currency0.Hex() > poolKey.Currency1.Hex() {
+		amount0, amount1 = amount1, amount0
+	}
+	log.Printf("V4 GetReserves: pool=%s liquidity=%s sqrtPriceX96=%s reserve0=%s reserve1=%s",
+		poolIDAddress.Hex(), liquidity.String(), sqrtPriceX96.String(), amount0.String(), amount1.String())
+
+	return &Reserves{Reserve0: amount0, Reserve1: amount1}, nil
+}
+
+// readPoolStateSlot reads one 32-byte word of a V4 pool's Pool.State storage
+// region from the PoolManager via extsload, at poolStateSlot(poolId, offset).
 // It computes: poolId = keccak256(abi.encode(poolKey))
-// then: stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT))
+// then: stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT)) + offset
 // then calls extsload(stateSlot) on the PoolManager contract.
-func (c *V4Client) readSlot0ViaExtsload(ctx context.Context, poolKey V4PoolKey) ([]byte, error) {
+func (c *V4Client) readPoolStateSlot(ctx context.Context, poolKey V4PoolKey, offset uint) ([]byte, error) {
 	// Step 1: Compute poolId = keccak256(abi.encode(poolKey))
 	poolId := computePoolID(poolKey)
 	log.Printf("V4 extsload: poolId=%s (c0=%s c1=%s fee=%s ts=%s hooks=%s)",
 		poolId.Hex(), poolKey.Currency0.Hex(), poolKey.Currency1.Hex(),
 		poolKey.Fee.String(), poolKey.TickSpacing.String(), poolKey.Hooks.Hex())
 
-	// Step 2: Compute stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT))
+	// Step 2: Compute stateSlot = keccak256(abi.encodePacked(poolId, POOLS_SLOT)) + offset
 	// POOLS_SLOT = bytes32(uint256(6))
-	poolsSlot := common.BytesToHash(common.LeftPadBytes(big.NewInt(6).Bytes(), 32))
-	stateSlot := crypto.Keccak256Hash(append(poolId.Bytes(), poolsSlot.Bytes()...))
-	log.Printf("V4 extsload: poolsSlot=%s stateSlot=%s", poolsSlot.Hex(), stateSlot.Hex())
+	stateSlot := poolStateSlot(poolId, offset)
+	log.Printf("V4 extsload: poolsSlot=%s stateSlot=%s offset=%d", v4PoolsSlot.Hex(), stateSlot.Hex(), offset)
 
 	// Step 3: Call extsload(stateSlot) on PoolManager
 	extsloadABI := `[{"inputs":[{"internalType":"bytes32","name":"slot","type":"bytes32"}],"name":"extsload","outputs":[{"internalType":"bytes32","name":"","type":"bytes32"}],"stateMutability":"view","type":"function"}]`
@@ -201,6 +332,21 @@ func (c *V4Client) readSlot0ViaExtsload(ctx context.Context, poolKey V4PoolKey) 
 	}
 
 	return result[:32], nil
+}
+
+// v4PoolsSlot is the PoolManager storage slot of the pools mapping in the
+// deployed draft-era bytecode: bytes32(uint256(6)).
+var v4PoolsSlot = common.BytesToHash(common.LeftPadBytes(big.NewInt(6).Bytes(), 32))
+
+// poolStateSlot computes the storage slot of a pool state word:
+// keccak256(abi.encodePacked(poolId, POOLS_SLOT)) + offset, where offset 0
+// addresses slot0 and V4PoolStateLiquiditySlotOffset addresses liquidity.
+func poolStateSlot(poolId common.Hash, offset uint) common.Hash {
+	base := crypto.Keccak256Hash(append(poolId.Bytes(), v4PoolsSlot.Bytes()...))
+	if offset == 0 {
+		return base
+	}
+	return common.BigToHash(new(big.Int).Add(base.Big(), big.NewInt(int64(offset))))
 }
 
 // computePoolID computes the V4 pool ID as keccak256(abi.encode(poolKey)).
@@ -233,6 +379,18 @@ func computePoolID(poolKey V4PoolKey) common.Hash {
 }
 
 // QuoteSwap simulates a swap using the V4 Quoter contract.
+//
+// Marginal-price probe (issue #37): the draft-era V4Quoter returns only
+// (amountOut, gasEstimate) — no post-swap state — so QuoteSwap estimates the
+// price the pool LANDS on with a second ε-larger quote:
+// MarginalPriceOutPerIn ≈ (out(X+ε) − out(X)) / ε. ε = max(1, X>>12)
+// (~X/4096) keeps the forward-difference bias ≈ ε/(2·post-swap in-reserve)
+// ≈ 0.02% at incident scale (issue #37: X≈9.5e15 wei, in-reserve ≈9.8e15)
+// — 50× inside the search's ±1% acceptance window — while Δout = marginal·ε
+// stays ≥ ~10³ wei for the pools in scope, so floor rounding stays ≤ ~0.05%.
+// A failed or degenerate probe leaves the marginal nil and never fails the
+// main quote; the search then reports no candidate instead of executing an
+// unverifiable swap.
 func (c *V4Client) QuoteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int) (*SwapQuote, error) {
 	poolKey, ok := c.poolKeys[poolAddress]
 	if !ok {
@@ -244,28 +402,65 @@ func (c *V4Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 		return nil, fmt.Errorf("V4 QuoteSwap: %w", err)
 	}
 
+	amountOut, err := c.quoteExactInput(ctx, poolKey, zeroForOne, amountIn)
+	if err != nil {
+		return nil, err
+	}
+
+	// ε-probe of the post-swap marginal price — derivation in the doc
+	// comment above.
+	epsilon := new(big.Int).Rsh(amountIn, 12)
+	if epsilon.Sign() == 0 {
+		epsilon = big.NewInt(1)
+	}
+	var marginal *big.Float
+	probeIn := new(big.Int).Add(amountIn, epsilon)
+	if probeOut, err := c.quoteExactInput(ctx, poolKey, zeroForOne, probeIn); err != nil {
+		log.Printf("V4 QuoteSwap: marginal probe quote failed for pool %s, leaving MarginalPriceOutPerIn nil: %v", poolAddress.Hex(), err)
+	} else if delta := new(big.Int).Sub(probeOut, amountOut); delta.Sign() <= 0 {
+		log.Printf("V4 QuoteSwap: marginal probe deltaOut=%s <= 0 for pool %s, leaving MarginalPriceOutPerIn nil", delta.String(), poolAddress.Hex())
+	} else {
+		marginal = new(big.Float).Quo(new(big.Float).SetInt(delta), new(big.Float).SetInt(epsilon))
+	}
+
+	return &SwapQuote{
+		AmountIn:              amountIn,
+		AmountOut:             amountOut,
+		TokenIn:               tokenIn,
+		TokenOut:              tokenOut,
+		MarginalPriceOutPerIn: marginal,
+	}, nil
+}
+
+// quoteExactInput calls quoteExactInputSingle on the V4 Quoter for an
+// exact-input amount and returns amountOut.
+func (c *V4Client) quoteExactInput(ctx context.Context, poolKey V4PoolKey, zeroForOne bool, amountIn *big.Int) (*big.Int, error) {
 	quoterABI, err := abi.JSON(strings.NewReader(v4QuoterABI))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse V4 Quoter ABI: %w", err)
 	}
 
-	var amountOut *big.Int
-	err = c.callContract(ctx, c.quoter, quoterABI, "quoteExactInputSingle", &amountOut,
-		poolKey,
-		zeroForOne,
-		amountIn,
-		[]byte{},
-	)
+	quoteParams := struct {
+		PoolKey     V4PoolKey
+		ZeroForOne  bool
+		ExactAmount *big.Int
+		HookData    []byte
+	}{
+		PoolKey:     poolKey,
+		ZeroForOne:  zeroForOne,
+		ExactAmount: amountIn,
+		HookData:    []byte{},
+	}
+
+	var out struct {
+		AmountOut   *big.Int
+		GasEstimate *big.Int
+	}
+	err = c.callContract(ctx, c.quoter, quoterABI, "quoteExactInputSingle", &out, quoteParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to quote swap via Quoter: %w", err)
 	}
-
-	return &SwapQuote{
-		AmountIn:  amountIn,
-		AmountOut: amountOut,
-		TokenIn:   tokenIn,
-		TokenOut:  tokenOut,
-	}, nil
+	return out.AmountOut, nil
 }
 
 func (c *V4Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, tokenIn common.Address, amountIn *big.Int, minAmountOut *big.Int) (*types.Transaction, error) {
@@ -294,7 +489,13 @@ func (c *V4Client) ExecuteSwap(ctx context.Context, poolAddress common.Address, 
 		return nil, fmt.Errorf("failed to parse V4SwapRouter ABI: %w", err)
 	}
 
-	amountSpecified := new(big.Int).Set(amountIn)
+	// The deployed draft-era Sepolia PoolManager treats a NEGATIVE
+	// amountSpecified as exact-INPUT and a POSITIVE one as exact-OUTPUT
+	// (fork-measured on the real bytecode; see
+	// contracts/scripts/e2e-fork-v4-swap.ts and issue #16). amountIn comes
+	// from quoteExactInputSingle, i.e. it is an exact-input quantity, so it
+	// is packed negated to execute an exact-input swap.
+	amountSpecified := new(big.Int).Neg(amountIn)
 
 	inputData, err := routerABI.Pack("executeSwap",
 		poolKey,
@@ -361,8 +562,12 @@ const v4PoolManagerFullABI = `[
 	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"},{"components":[{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"int256","name":"amountSpecified","type":"int256"},{"internalType":"uint160","name":"sqrtPriceLimitX96","type":"uint160"}],"internalType":"struct IPoolManager.SwapParams","name":"params","type":"tuple"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"name":"swap","outputs":[{"internalType":"int256","name":"delta","type":"int256"}],"stateMutability":"payable","type":"function"}
 ]`
 
+// v4QuoterABI matches the V4Quoter deployed on Sepolia (etherscan-verified):
+// quoteExactInputSingle takes a single QuoteExactSingleParams tuple
+// (selector 0xaa9d21cb; the older flat-params selector 0x6501a3ce reverts) and
+// returns (amountOut, gasEstimate).
 const v4QuoterABI = `[
-	{"inputs":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct PoolKey","name":"key","type":"tuple"},{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"uint128","name":"exactAmount","type":"uint128"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"name":"quoteExactInputSingle","outputs":[{"internalType":"uint256","name":"amountOut","type":"uint256"}],"stateMutability":"nonpayable","type":"function"}
+	{"inputs":[{"components":[{"components":[{"internalType":"address","name":"currency0","type":"address"},{"internalType":"address","name":"currency1","type":"address"},{"internalType":"uint24","name":"fee","type":"uint24"},{"internalType":"int24","name":"tickSpacing","type":"int24"},{"internalType":"address","name":"hooks","type":"address"}],"internalType":"struct V4PoolManager.PoolKey","name":"poolKey","type":"tuple"},{"internalType":"bool","name":"zeroForOne","type":"bool"},{"internalType":"uint128","name":"exactAmount","type":"uint128"},{"internalType":"bytes","name":"hookData","type":"bytes"}],"internalType":"struct V4Quoter.QuoteExactSingleParams","name":"params","type":"tuple"}],"name":"quoteExactInputSingle","outputs":[{"internalType":"uint256","name":"amountOut","type":"uint256"},{"internalType":"uint256","name":"gasEstimate","type":"uint256"}],"stateMutability":"nonpayable","type":"function"}
 ]`
 
 // V4SwapEventSignature is the Keccak256 hash of the V4 Swap event.
