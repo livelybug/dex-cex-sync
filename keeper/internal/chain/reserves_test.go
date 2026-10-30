@@ -6,8 +6,10 @@ package chain
 //
 // Per-version source of truth:
 //   - V2: the pair's getReserves() — V2 pairs are per-pool contracts.
-//   - V3: ERC20 balanceOf(pool) — V3 pools are per-pool contracts that hold
-//     their own inventory.
+//   - V3: liquidity-derived virtual depth (slot0.sqrtPriceX96 + liquidity())
+//     — the repo seeds V3 pools with a ±20% concentrated position, so
+//     balanceOf(pool) holds only the in-range inventory and understates swap
+//     depth ~11.6× (issue #48). See v3.go GetReserves.
 //   - V4: liquidity-derived full-range amounts — all pools share one
 //     PoolManager, so balanceOf(PoolManager) per currency conflates every pool
 //     using that currency (in this deployment BTC, ETH and USDT are each used
@@ -28,9 +30,18 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
+// erc20BalanceOfABI is the minimal ERC20 slice the reserves fake dispatches
+// on. Production V3 depth is liquidity-derived (issue #48), so nothing outside
+// tests reads balances anymore; the fake still answers balanceOf so the V3
+// test can assert it is never consulted.
+const erc20BalanceOfABI = `[
+	{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"balanceOf","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}
+]`
+
 // reservesRPC answers eth_call by selector: getReserves (V2 pair), token0/
-// token1 (V2 pair or V3 pool), and balanceOf (ERC20, dispatched on the call's
-// target address so each token reports a distinct balance).
+// token1 (V2 pair or V3 pool), slot0/liquidity (V3 pool) and balanceOf (ERC20,
+// dispatched on the call's target address so each token reports a distinct
+// balance).
 type reservesRPC struct {
 	t        *testing.T
 	token0   common.Address
@@ -42,6 +53,13 @@ type reservesRPC struct {
 	balances map[common.Address]*big.Int
 	// balanceOfCalls records the accounts asked about, per token.
 	balanceOfCalls map[common.Address][]common.Address
+
+	// V3 concentrated-liquidity state (issue #48): when set, the fake answers
+	// the pool's slot0/liquidity, so a test can fake a concentrated position
+	// whose ERC20 balances understate its swap depth.
+	sqrtPriceX96 *big.Int
+	tick         *big.Int
+	liquidity    *big.Int
 }
 
 func (r *reservesRPC) Call(_ context.Context, call map[string]any, _ string) (hexutil.Bytes, error) {
@@ -71,6 +89,20 @@ func (r *reservesRPC) Call(_ context.Context, call map[string]any, _ string) (he
 		return packMethodOutputs(r.t, v2PairABI, "token1", r.token1), nil
 	case hexutil.Encode(methodID(r.t, v2PairABI, "getReserves")):
 		return packMethodOutputs(r.t, v2PairABI, "getReserves", r.reserve0, r.reserve1, uint32(0)), nil
+	case hexutil.Encode(methodID(r.t, v3PoolABI, "slot0")):
+		if r.sqrtPriceX96 == nil {
+			return nil, fmt.Errorf("slot0 eth_call but fake has no sqrtPriceX96 configured")
+		}
+		tick := r.tick
+		if tick == nil {
+			tick = big.NewInt(0)
+		}
+		return packMethodOutputs(r.t, v3PoolABI, "slot0", r.sqrtPriceX96, tick, uint16(0), uint16(0), uint16(0), uint8(0), true), nil
+	case hexutil.Encode(methodID(r.t, v3PoolABI, "liquidity")):
+		if r.liquidity == nil {
+			return nil, fmt.Errorf("liquidity eth_call but fake has no liquidity configured")
+		}
+		return packMethodOutputs(r.t, v3PoolABI, "liquidity", r.liquidity), nil
 	default:
 		if selector == hexutil.Encode(methodID(r.t, erc20BalanceOfABI, "balanceOf")) {
 			to := common.HexToAddress(call["to"].(string))
@@ -140,21 +172,43 @@ func TestV2GetReservesReadsPairReserves(t *testing.T) {
 	}
 }
 
-// TestV3GetReservesReadsPoolTokenBalances pins the V3 source of truth: the
-// pool contract's ERC20 balances — V3 pools are per-pool contracts holding
-// their own inventory — with Reserve0 aligned to token0, and balanceOf asked
-// about the pool address (not the keeper or any other account).
-func TestV3GetReservesReadsPoolTokenBalances(t *testing.T) {
-	pool := common.HexToAddress("0x00000000000000000000000000000000000000a2")
-	token0 := common.HexToAddress("0x00000000000000000000000000000000000000b2")
-	token1 := common.HexToAddress("0x00000000000000000000000000000000000000c3")
-	balance0 := tokenAmount(11)
-	balance1 := tokenAmount(22)
+// TestV3GetReservesDerivesLiquidityDepth pins the V3 arm of issue #48: this
+// repo seeds V3 pools with a ±20% concentrated position (deploy-pools.ts,
+// tickRange = ln(1.2)/ln(1.0001)), so the pool's ERC20 balance holds only the
+// in-range inventory — ~8.7% of the virtual depth on the token0 side at the
+// incident price — and balanceOf understates the swap depth ~11.6×. The
+// keeper caps each correction at a fraction of GetReserves
+// (keeper.poolDepthLimit), so a balance-sourced reserve makes that cap ~12×
+// too small and SearchOptimalAmount can never land the pool inside ±1%.
+//
+// GetReserves must instead derive each side's depth from the pool's live
+// liquidity() and slot0.sqrtPriceX96 — the virtual reserves L/√P and L·√P
+// that set a concentrated pool's in-range price impact — with the same
+// integer math V4's GetReserves applies (fullRangeReserves, v4.go).
+//
+// Every input below is captured from the incident pool on Sepolia
+// (2026-10-30 10:37, pool 0xe2F57390C759065159DA0fe8391C0c88964C8085), so
+// this test doubles as incident documentation.
+func TestV3GetReservesDerivesLiquidityDepth(t *testing.T) {
+	pool := common.HexToAddress("0xe2F57390C759065159DA0fe8391C0c88964C8085")
+	token0 := common.HexToAddress("0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B")
+	token1 := common.HexToAddress("0x921368666E8BeaD92fE8548C1F95004e3f1AF07e")
+
+	// The misleading balances balanceOf(pool) reports for this position.
+	balance0, _ := new(big.Int).SetString("59935653240621829", 10)
+	balance1, _ := new(big.Int).SetString("4977321479631808949050", 10)
+
+	sqrtPriceX96, _ := new(big.Int).SetString("22555092311281839211222119369379", 10) // tick 113033
+	liquidity, _ := new(big.Int).SetString("197359337574699549102", 10)
 
 	rpcAPI := &reservesRPC{
-		t:      t,
-		token0: token0, token1: token1,
-		balances: map[common.Address]*big.Int{token0: balance0, token1: balance1},
+		t:            t,
+		token0:       token0,
+		token1:       token1,
+		balances:     map[common.Address]*big.Int{token0: balance0, token1: balance1},
+		sqrtPriceX96: sqrtPriceX96,
+		tick:         big.NewInt(113033),
+		liquidity:    liquidity,
 	}
 	client := NewV3Client(newReservesEthClient(t, rpcAPI), common.Address{}, common.Address{}, common.Address{})
 
@@ -162,17 +216,40 @@ func TestV3GetReservesReadsPoolTokenBalances(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetReserves() error = %v", err)
 	}
-	if reserves.Reserve0.Cmp(balance0) != 0 {
-		t.Errorf("Reserve0 = %s, want token0 balanceOf(pool) %s", reserves.Reserve0, balance0)
+
+	// Expected depth is fullRangeReserves(liquidity, sqrtPriceX96) — computed
+	// offline with the exact integer operations v4.go applies (truncating
+	// division, full-range bounds), so the literals match the production
+	// formula bit-for-bit:
+	//
+	//	reserve0 = L·2^96·(Smax−s)/(s·Smax) = 693254430320139577  ≈ 11.57× balance0
+	//	reserve1 = L·(s−Smin)/2^96          = 56185299977004221212976  ≈ 11.29× balance1
+	//
+	// (the naive L·2^96/s would give 693254430320139588 — the Smax bound
+	// fullRangeReserves applies shaves 11 wei off, which exact matching sees).
+	want0, _ := new(big.Int).SetString("693254430320139577", 10)
+	want1, _ := new(big.Int).SetString("56185299977004221212976", 10)
+	if reserves.Reserve0.Cmp(want0) != 0 {
+		t.Errorf("Reserve0 = %s, want liquidity-derived depth %s (11.57x balanceOf(pool) %s)", reserves.Reserve0, want0, balance0)
 	}
-	if reserves.Reserve1.Cmp(balance1) != 0 {
-		t.Errorf("Reserve1 = %s, want token1 balanceOf(pool) %s", reserves.Reserve1, balance1)
+	if reserves.Reserve1.Cmp(want1) != 0 {
+		t.Errorf("Reserve1 = %s, want liquidity-derived depth %s (11.29x balanceOf(pool) %s)", reserves.Reserve1, want1, balance1)
 	}
+
+	// balanceOf must not be consulted at all: on a concentrated position the
+	// balances are exactly the misleading figures asserted against above.
 	for _, token := range []common.Address{token0, token1} {
-		calls := rpcAPI.balanceOfCalls[token]
-		if len(calls) != 1 || calls[0] != pool {
-			t.Errorf("balanceOf calls on token %s = %v, want exactly one asking about the pool %s", token.Hex(), calls, pool.Hex())
+		if calls := rpcAPI.balanceOfCalls[token]; len(calls) > 0 {
+			t.Errorf("balanceOf consulted on token %s for %v; V3 depth must be liquidity-derived, not balance-sourced", token.Hex(), calls)
 		}
+	}
+
+	// Zero active liquidity (price outside every position's range) is an
+	// error, not (0, 0): the keeper's depth cap then skips the correction
+	// instead of sizing one against no depth.
+	rpcAPI.liquidity = big.NewInt(0)
+	if _, err := client.GetReserves(context.Background(), pool); err == nil {
+		t.Errorf("GetReserves on zero-liquidity pool returned nil error, want error")
 	}
 }
 

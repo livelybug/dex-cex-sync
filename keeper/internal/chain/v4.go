@@ -207,13 +207,17 @@ var (
 
 // fullRangeReserves returns the per-currency in-range amounts implied by a
 // pool's active liquidity and current sqrtPriceX96 for a full-range position
-// (tickLower/Upper = ±887220, the only shape the seeder writes):
+// (tickLower/Upper = ±887220, the shape the V4 seeder writes):
 //
 //	amount0 = L · 2^96 · (MAX_SQRT − s) / (s · MAX_SQRT)
 //	amount1 = L · (s − MIN_SQRT) / 2^96
 //
 // A price outside the bounds (or zero liquidity) clamps the offending side to
 // zero — the keeper's cap then blocks corrections rather than guessing a size.
+//
+// Shared with V3's GetReserves (issue #48): the same expressions give a
+// concentrated pool's virtual depth — the L/√P and L·√P that set in-range
+// price impact — regardless of how narrow the seeded position is.
 func fullRangeReserves(liquidity, sqrtPriceX96 *big.Int) (amount0, amount1 *big.Int) {
 	amount0, amount1 = big.NewInt(0), big.NewInt(0)
 	if liquidity == nil || liquidity.Sign() <= 0 || sqrtPriceX96 == nil || sqrtPriceX96.Sign() <= 0 {

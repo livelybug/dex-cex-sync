@@ -57,11 +57,11 @@ func (c *V3Client) GetPoolPrice(ctx context.Context, poolAddress common.Address)
 	var slot0Result struct {
 		SqrtPriceX96               *big.Int `abi:"sqrtPriceX96"`
 		Tick                       *big.Int `abi:"tick"`
-		ObservationIndex           uint16    `abi:"observationIndex"`
-		ObservationCardinality     uint16    `abi:"observationCardinality"`
-		ObservationCardinalityNext uint16    `abi:"observationCardinalityNext"`
-		FeeProtocol                uint8     `abi:"feeProtocol"`
-		Unlocked                   bool      `abi:"unlocked"`
+		ObservationIndex           uint16   `abi:"observationIndex"`
+		ObservationCardinality     uint16   `abi:"observationCardinality"`
+		ObservationCardinalityNext uint16   `abi:"observationCardinalityNext"`
+		FeeProtocol                uint8    `abi:"feeProtocol"`
+		Unlocked                   bool     `abi:"unlocked"`
 	}
 	err = c.callContract(ctx, poolAddress, poolABI, "slot0", &slot0Result)
 	if err != nil {
@@ -146,7 +146,7 @@ func (c *V3Client) QuoteSwap(ctx context.Context, poolAddress common.Address, to
 	var quoteResult struct {
 		AmountOut               *big.Int `abi:"amountOut"`
 		SqrtPriceX96After       *big.Int `abi:"sqrtPriceX96After"`
-		InitializedTicksCrossed uint32    `abi:"initializedTicksCrossed"`
+		InitializedTicksCrossed uint32   `abi:"initializedTicksCrossed"`
 		GasEstimate             *big.Int `abi:"gasEstimate"`
 	}
 	err = c.callContract(ctx, c.quoterV2, quoterABI, "quoteExactInputSingle", &quoteResult, quoteParams)
@@ -281,15 +281,26 @@ func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn com
 	return common.Address{}, common.Address{}, 0, fmt.Errorf("token %s is not part of pool %s", tokenIn.Hex(), poolAddr.Hex())
 }
 
-// erc20BalanceOfABI is the minimal ERC20 slice needed to read pool balances.
-const erc20BalanceOfABI = `[
-	{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"balanceOf","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}
-]`
-
-// GetReserves returns the pool contract's ERC20 balances for token0/token1.
-// V3 pools are per-pool contracts holding their own inventory, so
-// balanceOf(pool) is the pool's live depth per side — aligned with the
-// token0/token1 orientation GetPoolPrice reports.
+// GetReserves returns the pool's per-side swap depth derived from its live
+// liquidity() and slot0.sqrtPriceX96 via fullRangeReserves (the same integer
+// math V4's GetReserves applies): the virtual reserves L/√P and L·√P that set
+// a concentrated pool's in-range price impact, aligned with the token0/token1
+// orientation GetPoolPrice reports.
+//
+// ERC20.balanceOf(pool) is NOT the depth here: this repo seeds V3 pools with a
+// ±20% concentrated position (deploy-pools.ts), so the pool's token balances
+// hold only the in-range inventory and understate the effective swap depth
+// ~11.6× — on 2026-10-30 (pool 0xe2F57390C759065159DA0fe8391C0c88964C8085,
+// btc_usdt) that made the keeper's poolDepthLimit cap ~12× too small and
+// SearchOptimalAmount could never land the pool inside ±1% (issue #48).
+//
+// A pool with zero active liquidity (price outside every position's range)
+// yields no derivable depth: an error is returned so the keeper's
+// poolDepthLimit skips the correction rather than guess a size.
+//
+// Note for cap readers: these figures are virtual depth, not inventory — a
+// cap set as a fraction of them bounds price impact, not how much of the
+// position's real token holdings a correction can draw.
 func (c *V3Client) GetReserves(ctx context.Context, poolAddress common.Address) (*Reserves, error) {
 	poolABI, err := abi.JSON(strings.NewReader(v3PoolABI))
 	if err != nil {
@@ -304,18 +315,28 @@ func (c *V3Client) GetReserves(ctx context.Context, poolAddress common.Address) 
 		return nil, fmt.Errorf("failed to get token1: %w", err)
 	}
 
-	balanceOfABI, err := abi.JSON(strings.NewReader(erc20BalanceOfABI))
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse ERC20 ABI: %w", err)
+	var slot0Result struct {
+		SqrtPriceX96               *big.Int `abi:"sqrtPriceX96"`
+		Tick                       *big.Int `abi:"tick"`
+		ObservationIndex           uint16   `abi:"observationIndex"`
+		ObservationCardinality     uint16   `abi:"observationCardinality"`
+		ObservationCardinalityNext uint16   `abi:"observationCardinalityNext"`
+		FeeProtocol                uint8    `abi:"feeProtocol"`
+		Unlocked                   bool     `abi:"unlocked"`
+	}
+	if err := c.callContract(ctx, poolAddress, poolABI, "slot0", &slot0Result); err != nil {
+		return nil, fmt.Errorf("failed to get slot0 for pool %s: %w", poolAddress.Hex(), err)
 	}
 
-	var reserve0, reserve1 *big.Int
-	if err := c.callContract(ctx, token0Addr, balanceOfABI, "balanceOf", &reserve0, poolAddress); err != nil {
-		return nil, fmt.Errorf("failed to get token0 balance of pool %s: %w", poolAddress.Hex(), err)
+	var liquidity *big.Int
+	if err := c.callContract(ctx, poolAddress, poolABI, "liquidity", &liquidity); err != nil {
+		return nil, fmt.Errorf("failed to get liquidity for pool %s: %w", poolAddress.Hex(), err)
 	}
-	if err := c.callContract(ctx, token1Addr, balanceOfABI, "balanceOf", &reserve1, poolAddress); err != nil {
-		return nil, fmt.Errorf("failed to get token1 balance of pool %s: %w", poolAddress.Hex(), err)
+	if liquidity == nil || liquidity.Sign() == 0 {
+		return nil, fmt.Errorf("V3 pool %s has no active liquidity (price outside every position's range); cannot derive swap depth", poolAddress.Hex())
 	}
+
+	reserve0, reserve1 := fullRangeReserves(liquidity, slot0Result.SqrtPriceX96)
 
 	log.Printf("V3 GetReserves: pool=%s token0=%s token1=%s reserve0=%s reserve1=%s",
 		poolAddress.Hex(), token0Addr.Hex(), token1Addr.Hex(), reserve0.String(), reserve1.String())
@@ -349,7 +370,8 @@ const v3PoolABI = `[
 	{"inputs":[],"name":"slot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint16","name":"observationIndex","type":"uint16"},{"internalType":"uint16","name":"observationCardinality","type":"uint16"},{"internalType":"uint16","name":"observationCardinalityNext","type":"uint16"},{"internalType":"uint8","name":"feeProtocol","type":"uint8"},{"internalType":"bool","name":"unlocked","type":"bool"}],"stateMutability":"view","type":"function"},
 	{"inputs":[],"name":"token0","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},
 	{"inputs":[],"name":"token1","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},
-	{"inputs":[],"name":"fee","outputs":[{"internalType":"uint24","name":"","type":"uint24"}],"stateMutability":"view","type":"function"}
+	{"inputs":[],"name":"fee","outputs":[{"internalType":"uint24","name":"","type":"uint24"}],"stateMutability":"view","type":"function"},
+	{"inputs":[],"name":"liquidity","outputs":[{"internalType":"uint128","name":"","type":"uint128"}],"stateMutability":"view","type":"function"}
 ]`
 
 const v3QuoterV2ABI = `[

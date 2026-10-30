@@ -85,10 +85,12 @@ type Reserves struct {
 // side's reserve (SearchConfig.ReserveLimitFraction, issue #38), so no single
 // correction can drain a pool side even if the search mis-sizes it.
 //
-// Per-version source of truth: V2 — the pair's getReserves(); V3 —
-// ERC20.balanceOf(pool) (V3 pools are per-pool contracts holding their own
-// inventory); V4 — liquidity-derived full-range amounts (all V4 pools share
-// one PoolManager, so per-currency balances conflate pools; see
+// Per-version source of truth: V2 — the pair's getReserves(); V3 — virtual
+// depth derived from slot0.sqrtPriceX96 + liquidity() (this repo seeds V3
+// pools with a ±20% concentrated position, so balanceOf(pool) holds only the
+// in-range inventory and understates swap depth ~11.6×; see
+// V3Client.GetReserves); V4 — liquidity-derived full-range amounts (all V4
+// pools share one PoolManager, so per-currency balances conflate pools; see
 // V4Client.GetReserves).
 type ReserveReader interface {
 	// GetReserves returns the pool's current per-side token amounts.
