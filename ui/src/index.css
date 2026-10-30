@@ -1,73 +1,74 @@
-@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&family=DM+Mono:wght@400;500&display=swap');
 
 /* ===================================================================
- * Design Tokens -- Bold Deep Tech DEX
+ * Design Tokens -- Monocle Magazine palette on Headspace structure
+ * Colors: .claude/skills/web-design-engineer/references/style-recipes/monocle-magazine.md
  * =================================================================== */
 
 :root {
-  /* Background hierarchy - Extremely dark, almost OLED black */
-  --color-bg-base: #02040A;
-  --color-bg-surface: rgba(10, 14, 23, 0.6);
-  --color-bg-elevated: rgba(18, 25, 43, 0.7);
-  --color-bg-overlay: rgba(2, 4, 10, 0.85);
+  /* Background hierarchy - cream paper ground */
+  --color-bg-base: #F2EFE7;
+  --color-bg-surface: #FDFCF8;
+  --color-bg-elevated: #E8E4D6;
+  --color-bg-overlay: #FFFFFF;
 
-  /* Text hierarchy - Crisp contrasts */
-  --color-text-primary: #FFFFFF;
-  --color-text-secondary: #94A3B8;
-  --color-text-muted: #475569;
-  --color-text-inverse: #02040A;
+  /* Text hierarchy - near-black ink */
+  --color-text-primary: #1A1A1A;
+  --color-text-secondary: #55524C;
+  --color-text-muted: #8C887C;
+  --color-text-inverse: #F2EFE7;
 
-  /* Accent palette - Stark Neon Cyan & Electric Blue */
-  --color-accent: #00FFB2;
-  --color-accent-hover: #33FFC6;
-  --color-accent-subtle: rgba(0, 255, 178, 0.1);
-  --color-accent-blue: #3B82F6;
-  --color-accent-blue-subtle: rgba(59, 130, 246, 0.15);
+  /* Accent palette - Monocle editorial red, the single accent */
+  --color-accent: #C7322E;
+  --color-accent-hover: #A82824;
+  --color-accent-subtle: rgba(199, 50, 46, 0.08);
+  --color-accent-blue: #C7322E; /* links/section titles too — one accent rule */
+  --color-accent-blue-subtle: rgba(199, 50, 46, 0.08);
 
-  /* Semantic colors */
-  --color-up: #00FFB2;
-  --color-up-subtle: rgba(0, 255, 178, 0.1);
-  --color-down: #FF3366;
-  --color-down-subtle: rgba(255, 51, 102, 0.1);
-  --color-warning: #FBBF24;
-  --color-error: #FF3366;
+  /* Semantic colors - olive up / editorial red down */
+  --color-up: #5E6347;
+  --color-up-subtle: rgba(94, 99, 71, 0.12);
+  --color-down: #C7322E;
+  --color-down-subtle: rgba(199, 50, 46, 0.08);
+  --color-warning: #A8762A;
+  --color-error: #C7322E;
 
-  /* Borders and dividers */
-  --color-border: rgba(255, 255, 255, 0.08);
-  --color-border-light: rgba(255, 255, 255, 0.15);
-  --color-border-accent: rgba(0, 255, 178, 0.3);
+  /* Borders and dividers - hairline rules */
+  --color-border: #C8C2B0;
+  --color-border-light: #B5AE97;
+  --color-border-accent: rgba(199, 50, 46, 0.4);
 
-  /* Shadows - Heavy glows for interaction */
-  --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.4);
-  --shadow-elevated: 0 8px 32px rgba(0, 0, 0, 0.6);
-  --shadow-glow-accent: 0 0 20px rgba(0, 255, 178, 0.25);
-  --shadow-glow-blue: 0 0 20px rgba(59, 130, 246, 0.2);
+  /* Shadows - barely-there neutral ink (Monocle uses none; we keep a whisper) */
+  --shadow-card: 0 8px 24px rgba(26, 26, 26, 0.06);
+  --shadow-elevated: 0 12px 32px rgba(26, 26, 26, 0.08);
+  --shadow-glow-accent: 0 8px 20px rgba(26, 26, 26, 0.1);
+  --shadow-glow-blue: 0 8px 20px rgba(26, 26, 26, 0.1);
 
-  /* Typography */
-  --font-sans: 'Sora', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
-  --font-display: 'Sora', system-ui, -apple-system, sans-serif;
+  /* Typography - rounded friendly sans + soft mono for numbers */
+  --font-sans: 'Nunito', system-ui, -apple-system, sans-serif;
+  --font-mono: 'DM Mono', 'Fira Code', ui-monospace, monospace;
+  --font-display: 'Nunito', system-ui, -apple-system, sans-serif;
 
-  /* Font sizes */
-  --text-xs: 0.7rem;
-  --text-sm: 0.8rem;
-  --text-base: 0.9rem;
-  --text-lg: 1.05rem;
-  --text-xl: 1.25rem;
-  --text-2xl: 1.75rem;
-  --text-3xl: 2.25rem;
-  --text-4xl: 3rem;
+  /* Font sizes (recipe: body at 16px+) */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.875rem;
+  --text-3xl: 2.5rem;
+  --text-4xl: 3.25rem;
 
   /* Font weights */
   --weight-normal: 400;
-  --weight-medium: 500;
-  --weight-semibold: 600;
-  --weight-bold: 700;
+  --weight-medium: 600;
+  --weight-semibold: 700;
+  --weight-bold: 800;
 
   /* Line heights */
-  --leading-tight: 1.1;
-  --leading-normal: 1.5;
-  --leading-relaxed: 1.7;
+  --leading-tight: 1.15;
+  --leading-normal: 1.6;
+  --leading-relaxed: 1.8;
 
   /* Spacing scale */
   --space-1: 0.25rem;
@@ -79,21 +80,23 @@
   --space-8: 3rem;
   --space-10: 4rem;
   --space-12: 5rem;
+  --space-sm: 0.5rem;
+  --space-lg: 1.5rem;
 
-  /* Radii - Sharp industrial feel with slight rounding */
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --radius-lg: 16px;
-  --radius-xl: 24px;
+  /* Radii - rounded everything, no sharp corners */
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-xl: 32px;
   --radius-pill: 9999px;
 
-  /* Transitions */
-  --duration-fast: 150ms;
-  --duration-normal: 250ms;
-  --duration-slow: 400ms;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
-  --ease-elastic: cubic-bezier(0.68, -0.55, 0.265, 1.55);
+  /* Transitions - gentle, slow, breathing */
+  --duration-fast: 250ms;
+  --duration-normal: 450ms;
+  --duration-slow: 700ms;
+  --ease-out: cubic-bezier(0.25, 0.8, 0.25, 1);
+  --ease-in-out: cubic-bezier(0.42, 0, 0.35, 1);
+  --ease-elastic: cubic-bezier(0.25, 0.8, 0.25, 1); /* recipe: no bouncy springs */
 
   /* Layout */
   --header-height: 72px;
@@ -118,13 +121,30 @@ body {
   line-height: var(--leading-normal);
   color: var(--color-text-primary);
   background-color: var(--color-bg-base);
-  /* Atmospheric radial gradients for depth */
-  background-image: 
-    radial-gradient(circle at 15% 50%, rgba(59, 130, 246, 0.08) 0%, transparent 50%),
-    radial-gradient(circle at 85% 30%, rgba(0, 255, 178, 0.05) 0%, transparent 50%);
-  background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Signature: breathing (gentle scale, ~3.2s cycle) */
+@keyframes breathe {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.12); opacity: 0.85; }
+}
+
+/* Breathing without layout shift (opacity only) */
+@keyframes breathe-fade {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header__logo::before,
+  .price-chart__loading,
+  .price-chart__empty,
+  .data-table__loading,
+  .data-table__empty {
+    animation: none;
+  }
 }
 
 #root {
@@ -134,12 +154,12 @@ body {
 }
 
 /* ===================================================================
- * Scrollbar Styling (Minimalist)
+ * Scrollbar Styling (Soft Rounded)
  * =================================================================== */
 
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -161,7 +181,7 @@ body {
 
 ::selection {
   background: var(--color-accent);
-  color: var(--color-bg-base);
+  color: var(--color-text-inverse);
 }
 
 /* ===================================================================
@@ -170,9 +190,7 @@ body {
 
 .glass-panel {
   background: var(--color-bg-surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
 }
-
