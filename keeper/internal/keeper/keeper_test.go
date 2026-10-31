@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -451,11 +452,13 @@ type cpPoolClient struct {
 	base, quote  common.Address
 	reserveBase  *big.Int
 	reserveQuote *big.Int
+	priceCalls   int
 }
 
 func (c *cpPoolClient) PoolVersion() chain.PoolVersion { return c.version }
 
 func (c *cpPoolClient) GetPoolPrice(_ context.Context, _ common.Address) (*chain.PoolPrice, error) {
+	c.priceCalls++
 	pq := new(big.Float).Quo(new(big.Float).SetInt(c.reserveQuote), new(big.Float).SetInt(c.reserveBase))
 	return &chain.PoolPrice{
 		Version:    c.version,
@@ -657,5 +660,282 @@ func TestProcessBlockSkipsCorrectionWhileInFlight(t *testing.T) {
 	}
 	if len(rows) != 0 {
 		t.Errorf("no correction may be submitted while one is in flight, got %d rows", len(rows))
+	}
+}
+
+// countingBinanceServer serves a flat 100.5 price for every symbol and counts
+// the HTTP hits, so tests can assert the issue-#53 on-demand rule: Binance is
+// fetched only on blocks where at least one pool is due.
+func countingBinanceServer(t *testing.T, hits *int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*hits++
+		fmt.Fprintf(w, `{"symbol":%q,"price":"100.5"}`, r.URL.Query().Get("symbol"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// newAtReferenceClient returns a cpPoolClient priced exactly at the counting
+// server's 100.5 reference, so deviation is 0% and no correction path runs.
+func newAtReferenceClient(version chain.PoolVersion, base, quote common.Address) *cpPoolClient {
+	return &cpPoolClient{
+		version:      version,
+		base:         base,
+		quote:        quote,
+		reserveBase:  mustBig("10000000000000000000"),   // 10 base
+		reserveQuote: mustBig("1005000000000000000000"), // 1005 quote → 100.5 per base
+	}
+}
+
+// TestProcessBlockQuietBlockSkipsAllWork pins the issue-#53 throttle: with a
+// 2-block interval, a block where no pool is due must not fetch Binance
+// prices, query any pool price, or write a snapshot — and every second block
+// performs exactly one round of that work.
+func TestProcessBlockQuietBlockSkipsAllWork(t *testing.T) {
+	binanceHits := 0
+	binanceSrv := countingBinanceServer(t, &binanceHits)
+
+	store, err := db.NewStore(":memory:")
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer store.Close()
+
+	scanner, err := events.NewScanner(newBalanceRPCClient(t, big.NewInt(1e18)), store, nil)
+	if err != nil {
+		t.Fatalf("create scanner: %v", err)
+	}
+
+	base := common.HexToAddress("0x00000000000000000000000000000000000000b1")
+	quote := common.HexToAddress("0x00000000000000000000000000000000000000c2")
+	client := newAtReferenceClient(chain.VersionV3, base, quote)
+	cfg := testConfig()
+	cfg.CheckIntervalBlocks = 2
+	k := &Keeper{
+		cfg:     cfg,
+		store:   store,
+		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
+		pools:   []PoolEntry{{Address: "0x00000000000000000000000000000000000000d3", Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
+	}
+
+	// Blocks 1 and 3 are quiet (counter at 1 of 2); blocks 2 and 4 are due.
+	for block := uint64(1); block <= 4; block++ {
+		if err := k.processBlock(context.Background(), block, scanner); err != nil {
+			t.Fatalf("processBlock(%d) error = %v", block, err)
+		}
+	}
+
+	wantHits, wantPriceCalls, wantSnapshots := 2*3, 2, 2 // 2 due blocks × (3 symbols, 1 price query, 1 snapshot)
+	if binanceHits != wantHits {
+		t.Errorf("binance hits = %d, want %d (3 symbols on each of the 2 due blocks only)", binanceHits, wantHits)
+	}
+	if client.priceCalls != wantPriceCalls {
+		t.Errorf("pool price queries = %d, want %d (only on due blocks)", client.priceCalls, wantPriceCalls)
+	}
+	rows, err := store.QueryPriceHistory("v3", "btc_usdt", 1)
+	if err != nil {
+		t.Fatalf("query price history: %v", err)
+	}
+	if len(rows) != wantSnapshots {
+		t.Errorf("snapshot rows = %d, want %d (written only on due blocks)", len(rows), wantSnapshots)
+	}
+	if len(rows) == wantSnapshots {
+		for i, wantBlock := range []uint64{2, 4} {
+			if rows[i].BlockNumber != wantBlock {
+				t.Errorf("snapshot %d block = %d, want %d", i, rows[i].BlockNumber, wantBlock)
+			}
+		}
+	}
+}
+
+// TestProcessBlockPerPoolIntervalOverride pins the issue-#53 per-pool
+// counters: v4_eth_usdt overridden to 1 checks every block while v3_btc_usdt
+// on the global 2-block interval checks every second block — independently.
+func TestProcessBlockPerPoolIntervalOverride(t *testing.T) {
+	binanceHits := 0
+	binanceSrv := countingBinanceServer(t, &binanceHits)
+
+	store, err := db.NewStore(":memory:")
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer store.Close()
+
+	scanner, err := events.NewScanner(newBalanceRPCClient(t, big.NewInt(1e18)), store, nil)
+	if err != nil {
+		t.Fatalf("create scanner: %v", err)
+	}
+
+	btc := common.HexToAddress("0x00000000000000000000000000000000000000b1")
+	usdt := common.HexToAddress("0x00000000000000000000000000000000000000c2")
+	eth := common.HexToAddress("0x00000000000000000000000000000000000000b3")
+	btcClient := newAtReferenceClient(chain.VersionV3, btc, usdt)
+	ethClient := newAtReferenceClient(chain.VersionV4, eth, usdt)
+	cfg := testConfig()
+	cfg.CheckIntervalBlocks = 2
+	cfg.CheckIntervalOverrides = map[string]int{"v4_eth_usdt": 1}
+	k := &Keeper{
+		cfg:     cfg,
+		store:   store,
+		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
+		pools: []PoolEntry{
+			{Address: "0x00000000000000000000000000000000000000d3", Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: btc, QuoteToken: usdt, Client: btcClient},
+			{Address: "0x00000000000000000000000000000000000000d4", Version: chain.VersionV4, Pair: "eth_usdt", BaseToken: eth, QuoteToken: usdt, Client: ethClient},
+		},
+	}
+
+	for block := uint64(1); block <= 4; block++ {
+		if err := k.processBlock(context.Background(), block, scanner); err != nil {
+			t.Fatalf("processBlock(%d) error = %v", block, err)
+		}
+	}
+
+	if ethClient.priceCalls != 4 {
+		t.Errorf("v4_eth_usdt price queries = %d, want 4 (interval override 1 → every block)", ethClient.priceCalls)
+	}
+	if btcClient.priceCalls != 2 {
+		t.Errorf("v3_btc_usdt price queries = %d, want 2 (global interval 2 → every second block)", btcClient.priceCalls)
+	}
+}
+
+// swapLogsRPC is an eth RPC fake whose eth_getLogs answers with exactly one
+// V2 Swap log per block in the requested range, on the given pool. It lets a
+// test prove the keeper's V2 catch-up scan covers every block — including the
+// ones the check interval skipped (issue #53).
+type swapLogsRPC struct {
+	pool   common.Address
+	sender common.Address
+	to     common.Address
+	data   []byte
+}
+
+func (r *swapLogsRPC) GetBalance(_ context.Context, _ common.Address, _ string) (*hexutil.Big, error) {
+	balance := hexutil.Big(*big.NewInt(1e18))
+	return &balance, nil
+}
+
+func (r *swapLogsRPC) GetCode(_ context.Context, _ common.Address, _ string) (hexutil.Bytes, error) {
+	return hexutil.Bytes{0x60, 0x80}, nil
+}
+
+// GetLogs fabricates one Swap log per block in [fromBlock, toBlock].
+func (r *swapLogsRPC) GetLogs(_ context.Context, crit map[string]any) ([]types.Log, error) {
+	from := hexBlockArg(crit["fromBlock"])
+	to := hexBlockArg(crit["toBlock"])
+	logs := make([]types.Log, 0, to-from+1)
+	for bn := from; bn <= to; bn++ {
+		logs = append(logs, types.Log{
+			Address:     r.pool,
+			Topics:      []common.Hash{events.V2SwapEventTopic, common.BytesToHash(r.sender.Bytes()), common.BytesToHash(r.to.Bytes())},
+			Data:        r.data,
+			TxHash:      common.HexToHash(fmt.Sprintf("0x%x", bn)),
+			BlockNumber: bn,
+		})
+	}
+	return logs, nil
+}
+
+// hexBlockArg decodes a "0x…" block number from a decoded eth_getLogs arg.
+func hexBlockArg(v any) uint64 {
+	s, _ := v.(string)
+	n, err := strconv.ParseUint(strings.TrimPrefix(s, "0x"), 16, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func newSwapLogsClient(t *testing.T, pool common.Address) *ethclient.Client {
+	t.Helper()
+
+	server := rpc.NewServer()
+	if err := server.RegisterName("eth", &swapLogsRPC{
+		pool:   pool,
+		sender: common.HexToAddress("0x00000000000000000000000000000000000000aa"),
+		to:     common.HexToAddress("0x00000000000000000000000000000000000000bb"),
+		// One Swap event: 1e18 amount0In, other amounts zero — four
+		// ABI-encoded uint256 words.
+		data: common.Hex2Bytes(
+			"0000000000000000000000000000000000000000000000000de0b6b3a7640000" +
+				"0000000000000000000000000000000000000000000000000000000000000000" +
+				"0000000000000000000000000000000000000000000000000000000000000000" +
+				"0000000000000000000000000000000000000000000000000000000000000000"),
+	}); err != nil {
+		t.Fatalf("register rpc service: %v", err)
+	}
+
+	httpServer := httptest.NewServer(server)
+	t.Cleanup(httpServer.Close)
+
+	client, err := ethclient.Dial(httpServer.URL)
+	if err != nil {
+		t.Fatalf("dial test rpc: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	return client
+}
+
+// TestProcessBlockV2ScanBackfillsSkippedBlocks drives the issue-#53 V2
+// catch-up: with a 2-block interval and one Swap event per block, the blocks
+// skipped between checks must still land in swap_events — the due block's scan
+// covers the whole gap since the last scanned block, leaving no holes in the
+// block numbers.
+func TestProcessBlockV2ScanBackfillsSkippedBlocks(t *testing.T) {
+	binanceHits := 0
+	binanceSrv := countingBinanceServer(t, &binanceHits)
+
+	store, err := db.NewStore(":memory:")
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer store.Close()
+
+	poolAddr := common.HexToAddress("0x00000000000000000000000000000000000000d2")
+	scanner, err := events.NewScanner(newSwapLogsClient(t, poolAddr), store, []string{poolAddr.Hex()})
+	if err != nil {
+		t.Fatalf("create scanner: %v", err)
+	}
+
+	base := common.HexToAddress("0x00000000000000000000000000000000000000b1")
+	quote := common.HexToAddress("0x00000000000000000000000000000000000000c2")
+	client := newAtReferenceClient(chain.VersionV2, base, quote)
+	cfg := testConfig()
+	cfg.CheckIntervalBlocks = 2
+	k := &Keeper{
+		cfg:     cfg,
+		store:   store,
+		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
+		pools:   []PoolEntry{{Address: poolAddr.Hex(), Version: chain.VersionV2, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
+	}
+
+	// Blocks 100 and 102 are quiet; 101 and 103 are due. Every one of the
+	// four blocks carries a Swap event that must reach swap_events.
+	for block := uint64(100); block <= 103; block++ {
+		if err := k.processBlock(context.Background(), block, scanner); err != nil {
+			t.Fatalf("processBlock(%d) error = %v", block, err)
+		}
+	}
+
+	rows, err := store.QuerySwapEvents("")
+	if err != nil {
+		t.Fatalf("query swap events: %v", err)
+	}
+	gotBlocks := make(map[uint64]bool, len(rows))
+	for _, row := range rows {
+		gotBlocks[row.BlockNumber] = true
+	}
+	for block := uint64(100); block <= 103; block++ {
+		if !gotBlocks[block] {
+			t.Errorf("swap event for block %d missing (issue #53 backfill); blocks present: %v", block, gotBlocks)
+		}
+	}
+	// The V2 price check itself still rides the interval: due on 101 and 103.
+	if client.priceCalls != 2 {
+		t.Errorf("v2 price queries = %d, want 2 (interval 2 → due blocks 101 and 103 only)", client.priceCalls)
+	}
+	if binanceHits != 2*3 {
+		t.Errorf("binance hits = %d, want %d (3 symbols on each of the 2 due blocks)", binanceHits, 2*3)
 	}
 }
