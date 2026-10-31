@@ -78,6 +78,12 @@ Open your browser and navigate to:
 ### Keeper Configuration (deploy/config.json)
 This file maps token symbols and Uniswap versions to their respective contract addresses. It is critical for the bot's ability to locate pools and execute swaps.
 
+It also controls how often the Keeper checks prices (issue #53):
+- `check_interval_blocks`: check interval in blocks (~12s per Sepolia block) for all pools. Defaults to `2` when omitted.
+- `check_interval_overrides`: optional per-pool overrides keyed by `<version>_<pair>`. Valid keys: `v2_btc_usdt`, `v3_btc_usdt`, `v4_btc_usdt`, `v4_eth_usdt`, `v4_eth_btc`. Pools not listed use the global default.
+
+Invalid values (≤ 0) or unknown pool names abort startup with an error naming the field. On blocks where no pool is due, the Keeper skips Binance polling, pool-price queries, and snapshots; V2 swap events from skipped blocks are backfilled by a range scan on the pool's next due block.
+
 ### Data Persistence
 The Keeper bot uses a SQLite database to store price snapshots and transaction logs. This data is persisted in a Docker volume named `keeper-data`.
 
