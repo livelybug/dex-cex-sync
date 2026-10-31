@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto"
 )
@@ -21,13 +23,22 @@ type Config struct {
 	BinanceAPIURL string `json:"binance_api_url"`
 	ContractsPath string `json:"contracts_path"`
 
-	Tokens    TokenConfig    `json:"tokens"`
-	UniswapV2 V2Config       `json:"uniswap_v2"`
-	UniswapV3 V3Config       `json:"uniswap_v3"`
-	UniswapV4 V4Config       `json:"uniswap_v4"`
+	// CheckIntervalBlocks is the default price-check interval in blocks for
+	// every pool without a CheckIntervalOverrides entry (issue #53).
+	CheckIntervalBlocks    int            `json:"check_interval_blocks"`
+	CheckIntervalOverrides map[string]int `json:"check_interval_overrides"`
+
+	Tokens    TokenConfig `json:"tokens"`
+	UniswapV2 V2Config    `json:"uniswap_v2"`
+	UniswapV3 V3Config    `json:"uniswap_v3"`
+	UniswapV4 V4Config    `json:"uniswap_v4"`
 
 	configFilePath string
 }
+
+// DefaultCheckIntervalBlocks is the check interval applied when
+// check_interval_blocks is absent from config.json (issue #53).
+const DefaultCheckIntervalBlocks = 2
 
 // TokenConfig holds deployed token addresses.
 type TokenConfig struct {
@@ -104,10 +115,11 @@ type ContractsFile struct {
 // DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() *Config {
 	return &Config{
-		APIPort:       8080,
-		SQLitePath:    "data/keeper.db",
-		BinanceAPIURL: "https://api.binance.com",
-		ContractsPath: "./contracts.json",
+		APIPort:             8080,
+		SQLitePath:          "data/keeper.db",
+		BinanceAPIURL:       "https://api.binance.com",
+		ContractsPath:       "./contracts.json",
+		CheckIntervalBlocks: DefaultCheckIntervalBlocks,
 	}
 }
 
@@ -267,7 +279,34 @@ func (c *Config) validate() error {
 	if c.APIPort <= 0 || c.APIPort > 65535 {
 		return fmt.Errorf("api_port must be between 1 and 65535")
 	}
+	if c.CheckIntervalBlocks <= 0 {
+		return fmt.Errorf("check_interval_blocks must be a positive number of blocks (got %d)", c.CheckIntervalBlocks)
+	}
+	for key, blocks := range c.CheckIntervalOverrides {
+		if !validCheckIntervalPoolKeys[key] {
+			keys := make([]string, 0, len(validCheckIntervalPoolKeys))
+			for validKey := range validCheckIntervalPoolKeys {
+				keys = append(keys, validKey)
+			}
+			sort.Strings(keys)
+			return fmt.Errorf("check_interval_overrides: unknown pool %q (valid keys: %s)", key, strings.Join(keys, ", "))
+		}
+		if blocks <= 0 {
+			return fmt.Errorf("check_interval_overrides.%s must be a positive number of blocks (got %d)", key, blocks)
+		}
+	}
 	return nil
+}
+
+// validCheckIntervalPoolKeys is the legal check_interval_overrides vocabulary:
+// one <version>_<pair> key per monitored pool (issue #53). Mirrors the
+// trackedPools set in keeper.buildPoolEntries.
+var validCheckIntervalPoolKeys = map[string]bool{
+	"v2_btc_usdt": true,
+	"v3_btc_usdt": true,
+	"v4_btc_usdt": true,
+	"v4_eth_usdt": true,
+	"v4_eth_btc":  true,
 }
 
 func camelToSnake(s string) string {
