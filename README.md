@@ -44,7 +44,8 @@ Edit `deploy/.env` with:
 - `SEPOLIA_RPC_URL`: Your Sepolia provider URL (e.g., Infura/Alchemy).
 - `SEPOLIA_WS_URL`: Your Sepolia WebSocket URL (for the Keeper bot).
 - `PRIVATE_KEY`: Your deployment private key (without 0x prefix).
-- `KEEPER_ADDR`: The address that will receive the initial token supply from distribution.
+
+No `KEEPER_ADDR` is needed: the keeper address is derived from `PRIVATE_KEY` at runtime (see DEPLOYMENT.md §6). That one derived address is also the `owner()` of all three Beta tokens — it signs every correction swap and is the only account that can `mint()` — so it is the address to fund with Sepolia ETH. A `KEEPER_ADDR` line in a legacy `.env` points at an old, unused account; do not fund it.
 
 ### 3. Deploy Contracts
 Install dependencies and run the deployment scripts:
@@ -89,7 +90,7 @@ The Keeper bot uses a SQLite database to store price snapshots and transaction l
 
 ## Getting Sepolia ETH
 
-The Keeper bot and deployment scripts require Sepolia ETH for transaction gas. You can obtain test ETH from these faucets:
+The Keeper bot and deployment scripts require Sepolia ETH for transaction gas. Send it to the address derived from `PRIVATE_KEY` — current deployment: `0x338cC641Ef5c36B13A5425b25778E802b9cd51d3` (keeper signer, Beta-token owner, and the account used for manual pool manipulation; full registry in DEPLOYMENT.md "Deployed Addresses"). You can obtain test ETH from these faucets:
 - [Sepolia Faucet by Alchemy](https://sepoliafaucet.com/)
 - [Infura Sepolia Faucet](https://www.infura.io/faucet/sepolia)
 - [Google Cloud Sepolia Faucet](https://cloud.google.com/application/web3/faucet/ethereum/sepolia)
