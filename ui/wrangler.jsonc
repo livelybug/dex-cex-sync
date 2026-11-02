@@ -8,4 +8,7 @@
   "assets": {
     "directory": "./dist",
   },
+  // Required (may be empty) since Workers Builds runs `wrangler preview` for
+  // non-production branches; without it those builds fail. Ignored by `deploy`.
+  "previews": {},
 }

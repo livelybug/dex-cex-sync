@@ -65,24 +65,23 @@ func (s *Scanner) ScanBlock(ctx context.Context, blockNumber uint64) error {
 		return nil
 	}
 
-	if len(s.pairAddrs) == 0 {
-		s.lastScanned = blockNumber
-		return nil
-	}
+	var logs []types.Log
+	if len(s.pairAddrs) > 0 {
+		bn := new(big.Int).SetUint64(blockNumber)
+		query := ethereum.FilterQuery{
+			FromBlock: bn,
+			ToBlock:   bn,
+			Addresses: s.pairAddrs,
+			Topics: [][]common.Hash{
+				{V2SwapEventTopic},
+			},
+		}
 
-	bn := new(big.Int).SetUint64(blockNumber)
-	query := ethereum.FilterQuery{
-		FromBlock: bn,
-		ToBlock:   bn,
-		Addresses: s.pairAddrs,
-		Topics: [][]common.Hash{
-			{V2SwapEventTopic},
-		},
-	}
-
-	logs, err := s.rpc.FilterLogs(ctx, query)
-	if err != nil {
-		return fmt.Errorf("failed to filter logs for block %d: %w", blockNumber, err)
+		var err error
+		logs, err = s.rpc.FilterLogs(ctx, query)
+		if err != nil {
+			return fmt.Errorf("failed to filter logs for block %d: %w", blockNumber, err)
+		}
 	}
 
 	for _, vLog := range logs {
@@ -92,6 +91,11 @@ func (s *Scanner) ScanBlock(ctx context.Context, blockNumber uint64) error {
 	}
 
 	s.lastScanned = blockNumber
+	// Persist the scanner's own position so a restart resumes from
+	// lastScanned+1 even when it lags the snapshot high-water mark (issue #53).
+	if err := s.store.SetLastScannedBlock(blockNumber); err != nil {
+		return fmt.Errorf("failed to persist scan position for block %d: %w", blockNumber, err)
+	}
 	return nil
 }
 

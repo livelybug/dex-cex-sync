@@ -44,7 +44,8 @@ Edit `deploy/.env` with:
 - `SEPOLIA_RPC_URL`: Your Sepolia provider URL (e.g., Infura/Alchemy).
 - `SEPOLIA_WS_URL`: Your Sepolia WebSocket URL (for the Keeper bot).
 - `PRIVATE_KEY`: Your deployment private key (without 0x prefix).
-- `KEEPER_ADDR`: The address that will receive the initial token supply from distribution.
+
+No `KEEPER_ADDR` is needed: the keeper address is derived from `PRIVATE_KEY` at runtime (see DEPLOYMENT.md §6). That one derived address is also the `owner()` of all three Beta tokens — it signs every correction swap and is the only account that can `mint()` — so it is the address to fund with Sepolia ETH. A `KEEPER_ADDR` line in a legacy `.env` points at an old, unused account; do not fund it.
 
 ### 3. Deploy Contracts
 Install dependencies and run the deployment scripts:
@@ -78,12 +79,18 @@ Open your browser and navigate to:
 ### Keeper Configuration (deploy/config.json)
 This file maps token symbols and Uniswap versions to their respective contract addresses. It is critical for the bot's ability to locate pools and execute swaps.
 
+It also controls how often the Keeper checks prices (issue #53):
+- `check_interval_blocks`: check interval in blocks (~12s per Sepolia block) for all pools. Defaults to `2` when omitted.
+- `check_interval_overrides`: optional per-pool overrides keyed by `<version>_<pair>`. Valid keys: `v2_btc_usdt`, `v3_btc_usdt`, `v4_btc_usdt`, `v4_eth_usdt`, `v4_eth_btc`. Pools not listed use the global default.
+
+Invalid values (≤ 0) or unknown pool names abort startup with an error naming the field. On blocks where no pool is due, the Keeper skips Binance polling, pool-price queries, and snapshots; V2 swap events from skipped blocks are backfilled by a range scan on the pool's next due block.
+
 ### Data Persistence
 The Keeper bot uses a SQLite database to store price snapshots and transaction logs. This data is persisted in a Docker volume named `keeper-data`.
 
 ## Getting Sepolia ETH
 
-The Keeper bot and deployment scripts require Sepolia ETH for transaction gas. You can obtain test ETH from these faucets:
+The Keeper bot and deployment scripts require Sepolia ETH for transaction gas. Send it to the address derived from `PRIVATE_KEY` — current deployment: `0x338cC641Ef5c36B13A5425b25778E802b9cd51d3` (keeper signer, Beta-token owner, and the account used for manual pool manipulation; full registry in DEPLOYMENT.md "Deployed Addresses"). You can obtain test ETH from these faucets:
 - [Sepolia Faucet by Alchemy](https://sepoliafaucet.com/)
 - [Infura Sepolia Faucet](https://www.infura.io/faucet/sepolia)
 - [Google Cloud Sepolia Faucet](https://cloud.google.com/application/web3/faucet/ethereum/sepolia)

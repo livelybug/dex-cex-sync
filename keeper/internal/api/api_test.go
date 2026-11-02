@@ -105,6 +105,11 @@ func TestKeeperStatusEndpoint(t *testing.T) {
 	if err := store.InsertSwapEvent(123, "0xtx1", 0, "0xpool-a", "0x00000000000000000000000000000000000000aa", "1", "0", "0", "1", now); err != nil {
 		t.Fatalf("InsertSwapEvent() error = %v", err)
 	}
+	// The scanner persists its own cursor per scanned block (issue #53);
+	// last_checked_block surfaces that cursor, not the snapshot max.
+	if err := store.SetLastScannedBlock(123); err != nil {
+		t.Fatalf("SetLastScannedBlock() error = %v", err)
+	}
 	if err := store.InsertPriceSnapshot("0xpool-a", "v3", "BTCUSDT", 69000, 68950, 0.07, 123, now.Add(-2*time.Minute)); err != nil {
 		t.Fatalf("InsertPriceSnapshot() error = %v", err)
 	}

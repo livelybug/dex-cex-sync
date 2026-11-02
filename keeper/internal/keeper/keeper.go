@@ -45,6 +45,13 @@ type Keeper struct {
 	pools      []PoolEntry
 	privateKey *ecdsa.PrivateKey
 
+	// checkCounters tracks blocks received since each pool's last check
+	// (issue #53); scanFloor records the first block this run observed, so a
+	// never-scanned store starts V2 scanning there instead of at chain
+	// height 0. Only touched from the Run loop's processBlock.
+	checkCounters map[string]int
+	scanFloor     uint64
+
 	consecutiveFailures int
 	v4QuoteFailures     map[string]int
 	mu                  sync.Mutex
@@ -241,9 +248,24 @@ func (k *Keeper) Run(ctx context.Context) error {
 }
 
 func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *events.Scanner) error {
-	// Scan V2 swap events
-	if err := scanner.ScanBlock(ctx, blockNumber); err != nil {
-		log.Printf("WARN: scan block %d: %v", blockNumber, err)
+	if k.scanFloor == 0 {
+		k.scanFloor = blockNumber
+	}
+
+	// Throttle per pool (issue #53): a block where no pool's interval has
+	// elapsed is quiet — no event scan, no Binance fetch, no pool queries,
+	// no snapshot.
+	due := k.tickDuePools()
+	if len(due) == 0 {
+		return nil
+	}
+
+	// Scan V2 swap events, riding the V2 pool's own interval
+	for _, pool := range due {
+		if pool.Version == chain.VersionV2 {
+			k.scanV2Events(ctx, scanner, blockNumber)
+			break
+		}
 	}
 
 	// Fetch Binance prices
@@ -256,7 +278,7 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 	poolPrices := make(map[string]*chain.PoolPrice)
 	snapshotConfigs := make([]monitor.PoolConfig, 0)
 
-	for _, pool := range k.pools {
+	for _, pool := range due {
 		pp, err := pool.Client.GetPoolPrice(ctx, common.HexToAddress(pool.Address))
 		if err != nil {
 			log.Printf("WARN: get pool price %s (%s v%s): %v", pool.Pair, pool.Address, pool.Version, err)
@@ -432,6 +454,64 @@ var binancePairMap = map[string]string{
 	"btc_usdt": "BTCUSDT",
 	"eth_usdt": "ETHUSDT",
 	"eth_btc":  "ETHBTC",
+}
+
+// maxV2ScanCatchupBlocks bounds one V2 catch-up scan so a long keeper
+// downtime cannot turn the next due block into hours of sequential
+// eth_getLogs replay. The interval skip gap (interval−1 blocks) is far below
+// it; only downtime gaps can hit the cap.
+const maxV2ScanCatchupBlocks = 500
+
+// scanV2Events catches the V2 event scanner up through blockNumber. Blocks
+// skipped between checks are re-scanned as one range so no Swap event is
+// dropped (issue #53). A never-scanned store starts at the first block this
+// run observed (scanFloor) rather than chain height 0; a gap wider than
+// maxV2ScanCatchupBlocks is capped with a WARN.
+func (k *Keeper) scanV2Events(ctx context.Context, scanner *events.Scanner, blockNumber uint64) {
+	from := scanner.LastScannedBlock() + 1
+	if scanner.LastScannedBlock() == 0 {
+		from = k.scanFloor
+	}
+	if gap := blockNumber - from + 1; from < blockNumber && gap > maxV2ScanCatchupBlocks {
+		log.Printf("WARN: v2 scan gap %d blocks (up to block %d) exceeds catch-up cap %d; scanning only the most recent %d blocks",
+			gap, blockNumber, maxV2ScanCatchupBlocks, maxV2ScanCatchupBlocks)
+		from = blockNumber - maxV2ScanCatchupBlocks + 1
+	}
+	if err := scanner.ScanRange(ctx, from, blockNumber); err != nil {
+		log.Printf("WARN: catch-up scan to block %d: %v", blockNumber, err)
+	}
+}
+
+// tickDuePools counts this block against every pool's check interval and
+// returns the pools due on it, resetting their counters (issue #53). Intervals
+// count received heads — not blockNumber % N — so a dropped WebSocket head
+// cannot desync the rhythm.
+func (k *Keeper) tickDuePools() []PoolEntry {
+	if k.checkCounters == nil {
+		k.checkCounters = make(map[string]int, len(k.pools))
+	}
+	due := make([]PoolEntry, 0, len(k.pools))
+	for _, pool := range k.pools {
+		key := fmt.Sprintf("%s_%s", pool.Version, pool.Pair)
+		k.checkCounters[key]++
+		if k.checkCounters[key] >= k.poolInterval(key) {
+			k.checkCounters[key] = 0
+			due = append(due, pool)
+		}
+	}
+	return due
+}
+
+// poolInterval resolves a pool's check interval in blocks: its
+// check_interval_overrides entry first, then check_interval_blocks. Load
+// guarantees both are positive; a zero-value config yields 0, which makes
+// every pool due on every block — the legacy rhythm for hand-built keepers
+// in tests.
+func (k *Keeper) poolInterval(key string) int {
+	if blocks, ok := k.cfg.CheckIntervalOverrides[key]; ok {
+		return blocks
+	}
+	return k.cfg.CheckIntervalBlocks
 }
 
 func (k *Keeper) fetchBinancePrices(ctx context.Context) (map[string]float64, error) {
