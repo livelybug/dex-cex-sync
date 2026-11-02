@@ -30,25 +30,39 @@ admin_token() {
   fi
 }
 
+wrangler_json() {
+  # npx wrangler "$@" --json, with a readable error when wrangler itself fails
+  # (e.g. not authenticated) instead of a json.load traceback downstream
+  local out
+  out="$(npx wrangler "$@" --json 2>/dev/null)" \
+    || die "wrangler $* failed — not authenticated? run: npx wrangler login (or set CLOUDFLARE_API_TOKEN)"
+  printf '%s' "$out"
+}
+
 app_id() {
-  npx wrangler containers list --json 2>/dev/null | CONTAINER_APP="$CONTAINER_APP" python3 -c '
+  local json
+  json="$(wrangler_json containers list)" || exit 1
+  printf '%s' "$json" | CONTAINER_APP="$CONTAINER_APP" python3 -c '
 import json, os, sys
 apps = [a for a in json.load(sys.stdin) if a["name"] == os.environ["CONTAINER_APP"]]
 print(apps[0]["id"] if apps else "")'
 }
 
 instance_state() {
-  local id
-  id="$(app_id)"
+  local id json
+  id="$(app_id)" || exit 1
   [[ -z "$id" ]] && return 0
-  npx wrangler containers instances "$id" --json 2>/dev/null | python3 -c '
+  json="$(wrangler_json containers instances "$id")" || exit 1
+  printf '%s' "$json" | python3 -c '
 import json, sys
 instances = json.load(sys.stdin)
 print(instances[0]["state"] if instances else "")'
 }
 
 print_instances() {
-  npx wrangler containers instances "$1" --json 2>/dev/null | python3 -c '
+  local json
+  json="$(wrangler_json containers instances "$1")" || exit 1
+  printf '%s' "$json" | python3 -c '
 import json, sys
 instances = json.load(sys.stdin)
 if not instances:
@@ -58,15 +72,16 @@ for i in instances:
 }
 
 cmd_status() {
-  local id
-  id="$(app_id)"
+  local id state
+  id="$(app_id)" || exit 1
   if [[ -z "$id" ]]; then
     echo "container app '$CONTAINER_APP': not deployed (stopped)"
   else
     echo "container app '$CONTAINER_APP' ($id)"
     print_instances "$id"
   fi
-  if [[ "$(instance_state)" == "running" ]]; then
+  state="$(instance_state)" || exit 1
+  if [[ "$state" == "running" ]]; then
     echo "live keeper API ($WORKER_URL):"
     if curl -fsS --max-time 15 "$WORKER_URL/api/keeper-status" | python3 -m json.tool; then
       :
