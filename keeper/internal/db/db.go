@@ -72,6 +72,7 @@ func (s *Store) migrate() error {
 		{2, createCorrectionLogsTable},
 		{3, createPriceSnapshotsTable},
 		{4, createIndexes},
+		{5, createScanStateTable},
 	}
 
 	for _, m := range migrations {
@@ -158,13 +159,15 @@ func (s *Store) InsertCorrectionLog(
 	return nil
 }
 
-// GetLastScannedBlock returns the highest block number seen by the keeper.
-// Queries price_snapshots (written every block) rather than swap_events
-// (which only tracks V2 user swaps and may be empty).
-// Returns 0 if no blocks have been processed yet.
+// GetLastScannedBlock returns the V2 event scanner's persisted position —
+// the highest block whose logs have been scanned. Issue #53 moved this from
+// the price_snapshots high-water mark to the scanner's own cursor: with
+// per-pool check intervals the scanner can lag the snapshot cadence, and
+// reseeding from snapshots silently skipped the lagging blocks after a
+// restart. Returns 0 if nothing has been scanned yet.
 func (s *Store) GetLastScannedBlock() (uint64, error) {
 	var block sql.NullInt64
-	err := s.db.QueryRow("SELECT MAX(block_number) FROM price_snapshots").Scan(&block)
+	err := s.db.QueryRow("SELECT last_scanned FROM scan_state WHERE id = 1").Scan(&block)
 	if err != nil {
 		return 0, fmt.Errorf("failed to get last scanned block: %w", err)
 	}
@@ -172,6 +175,19 @@ func (s *Store) GetLastScannedBlock() (uint64, error) {
 		return 0, nil
 	}
 	return uint64(block.Int64), nil
+}
+
+// SetLastScannedBlock persists the scanner's position (issue #53).
+func (s *Store) SetLastScannedBlock(blockNumber uint64) error {
+	_, err := s.db.Exec(`
+		INSERT INTO scan_state (id, last_scanned) VALUES (1, ?)
+		ON CONFLICT (id) DO UPDATE SET last_scanned = excluded.last_scanned`,
+		blockNumber,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to set last scanned block: %w", err)
+	}
+	return nil
 }
 
 // SQL statements for table creation.
@@ -233,4 +249,17 @@ CREATE INDEX IF NOT EXISTS idx_correction_logs_time ON correction_logs(timestamp
 CREATE INDEX IF NOT EXISTS idx_price_snapshots_pool ON price_snapshots(pool_address);
 CREATE INDEX IF NOT EXISTS idx_price_snapshots_pair ON price_snapshots(pair);
 CREATE INDEX IF NOT EXISTS idx_price_snapshots_block ON price_snapshots(block_number);
+`
+
+// createScanStateTable persists the V2 event scanner's own position. Seeded
+// from price_snapshots for pre-#53 databases, where the scan position was
+// approximated by the snapshot high-water mark.
+const createScanStateTable = `
+CREATE TABLE IF NOT EXISTS scan_state (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	last_scanned INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO scan_state (id, last_scanned)
+SELECT 1, COALESCE(MAX(block_number), 0) FROM price_snapshots
+WHERE NOT EXISTS (SELECT 1 FROM scan_state);
 `

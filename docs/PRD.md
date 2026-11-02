@@ -26,9 +26,9 @@
 
 ### 价格同步（同步机器人 / Keeper）
 
-7. 作为系统运维者，我想要价格同步机器人每个 Sepolia 区块（约12秒）检查一次 V3 BTC-Beta/USDT-Beta 池子价格与 Binance BTC/USDT 价格的偏差
-8. 作为系统运维者，我想要价格同步机器人每个区块检查一次 V4 BTC-Beta/USDT-Beta 池子价格与 Binance BTC/USDT 价格的偏差
-9. 作为系统运维者，我想要价格同步机器人每个区块检查一次 V4 ETH-Beta/USDT-Beta 池子价格与 Binance ETH/USDT 价格的偏差
+7. 作为系统运维者，我想要价格同步机器人每 N 个 Sepolia 区块（约12秒/区块，N 可配置，默认 2）检查一次 V3 BTC-Beta/USDT-Beta 池子价格与 Binance BTC/USDT 价格的偏差
+8. 作为系统运维者，我想要价格同步机器人每 N 区块（可配置，默认 2）检查一次 V4 BTC-Beta/USDT-Beta 池子价格与 Binance BTC/USDT 价格的偏差
+9. 作为系统运维者，我想要价格同步机器人每 N 区块（可配置，默认 2）检查一次 V4 ETH-Beta/USDT-Beta 池子价格与 Binance ETH/USDT 价格的偏差
 10. 作为系统运维者，我想要当偏差超过±1%时价格同步机器人自动执行价格修正 swap，否则只检查不行动
 11. 作为系统运维者，我想要 ETH-Beta/BTC-Beta 的价格通过间接机制自然维持（ETH/USDT ÷ BTC/USDT），不需要单独的策略
 12. 作为系统运维者，我想要价格同步机器人使用 Binance REST API（非 WebSocket）获取实时价格
@@ -87,7 +87,7 @@
 **M3. 价格监控引擎**（深模块）
 - 输入：Binance REST API 实时价格 + Uniswap 链上价格
 - 输出：偏差判定（是否超±1%阈值）
-- 每区块检查一次
+- 每 N 区块检查一次（可配置，默认 2）
 - 职责：仅判断是否需要行动，不执行交易
 
 **M4. 价格修正执行引擎**（深模块）
@@ -134,7 +134,7 @@
 - **价格走势**：前端通过 ethers.js 直连链上读取 Swap 事件实时聚合
 - **用户持仓/交易历史**：从 Keeper HTTP API 读取（SQLite 后端）
 - **Keeper 状态**：从 Keeper HTTP API 读取
-- **Binance 价格**：Keeper 通过 REST API 每区块轮询
+- **Binance 价格**：Keeper 通过 REST API 每 N 区块轮询（可配置，默认 2；仅在有池到期检查的区块拉取）
 
 ### LP 销毁决策
 
