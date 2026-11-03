@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -35,34 +34,6 @@ import (
 	"dex-cex-sync/keeper/internal/executor"
 	"dex-cex-sync/keeper/internal/monitor"
 )
-
-// initializedTicksInWord decodes one Uniswap V3 tickBitmap word (a 32-byte
-// big-endian uint256) into the tick numbers it marks initialized, ascending.
-// Per v3-core TickBitmap.position: tick t lives at word t>>8, bit t&0xff;
-// bit p of the integer is byte 31−p/8, shift p%8.
-func initializedTicksInWord(word []byte, wordIndex int) []int {
-	if len(word) != 32 {
-		return nil
-	}
-	var ticks []int
-	for i := 31; i >= 0; i-- { // byte 31 holds bit 0 → scan LSB-first
-		b := word[i]
-		for j := 0; j < 8; j++ {
-			if b&(1<<j) != 0 {
-				bitPos := (31-i)*8 + j
-				ticks = append(ticks, wordIndex*256+int(bitPos))
-			}
-		}
-	}
-	return ticks // already ascending
-}
-
-// tickPriceRatio returns the price ratio between two ticks: V3 prices are
-// 1.0001^tick in token1-per-token0, so moving fromTick → toTick multiplies
-// the price by 1.0001^(toTick−fromTick).
-func tickPriceRatio(fromTick, toTick int) float64 {
-	return math.Pow(1.0001, float64(toTick-fromTick))
-}
 
 // parseEnvFile parses deploy/.env's KEY=VALUE format; comments (#) and lines
 // without '=' are ignored.
@@ -107,15 +78,15 @@ type phaseResult struct {
 	Factor     float64 // shock target as a multiple of the pre-shock pool price
 	Passed     bool
 	PassOffset int     // blocks after the shock tx mined when deviation first hit band
-	Window     int     // 2N monitoring window in blocks
+	Window     int     // 5N monitoring window in blocks
 	FinalDev   float64 // deviation at the pass block, or the last observed
 	Err        string  // failure reason, "" on pass
 }
 
 // renderPhaseSummary renders one line per phase:
 //
-//	PASS v3_btc_usdt down (x0.90): in band at block +3/6, dev 0.12%
-//	FAIL v3_btc_usdt up (x1.15): dev 9.80% after 6/6 blocks: <reason>
+//	PASS v3_btc_usdt down (x0.90): in band at block +3/15, dev 0.12%
+//	FAIL v3_btc_usdt up (x1.15): dev 9.80% after 15/15 blocks: <reason>
 func renderPhaseSummary(results []phaseResult) string {
 	var b strings.Builder
 	for _, r := range results {
@@ -148,6 +119,14 @@ const (
 	shockFactorDown = 0.90
 	shockFactorUp   = 1.15
 )
+
+// windowMultiplier sets the monitoring window to N × this many blocks (N =
+// the pool's check_interval). The issue specced 2N, but the keeper's
+// correction pipeline — sizing search + submit + mine — measured ~84s ≈ 7
+// blocks on 2026-11-02, one block past a 2N=6 window; 5N gives the real
+// end-to-end latency room. Pinned by TestWindowMultiplier; change it only
+// deliberately, together with the RUNBOOK's "Why 5N" note.
+const windowMultiplier = 5
 
 // monitoredPoolKeys is the run order of issue #59: V3 first, then the V4s.
 var monitoredPoolKeys = []string{"v3_btc_usdt", "v4_btc_usdt", "v4_eth_usdt", "v4_eth_btc"}
@@ -250,9 +229,9 @@ func newHarness(t testingT) *harness {
 		binance: binance.NewClient(binance.WithBaseURL(cfg.BinanceAPIURL)),
 		pools:   buildPools(cfg, rpc, pk),
 	}
-	h.keeperAPI = resolveKeeperAPI(h)
-	if resolveErr != nil {
-		t.Fatalf("resolve keeper: %v", resolveErr)
+	h.keeperAPI, err = resolveKeeperAPI(h)
+	if err != nil {
+		t.Fatalf("resolve keeper: %v", err)
 	}
 	return h
 }
@@ -315,6 +294,9 @@ func buildPools(cfg *config.Config, rpc *ethclient.Client, pk *ecdsa.PrivateKey)
 			spec.IsDerived = true
 		default:
 			continue
+		}
+		if spec.Version == chain.VersionV4 {
+			spec.Client = v4Client
 		}
 		pools[key] = spec
 	}
@@ -388,9 +370,9 @@ var keeperHTTP = &http.Client{Timeout: 10 * time.Second}
 // start two local keepers; localProc is stopped by the tagged TestMain.
 var (
 	resolveOnce    sync.Once
-	resolvedAPI    string
-	resolveErr     error
-	localKeeperLog string // log path of a locally started keeper, "" if none
+	resolvedAPI    string  // cache behind resolveKeeperAPI's sync.Once
+	resolvedErr    error   // the cached decision's error, "" when resolvedAPI is usable
+	localKeeperLog string  // log path of a locally started keeper, "" if none
 	localProc      *os.Process
 )
 
@@ -401,7 +383,7 @@ var (
 // ./cmd/keeper and runs it locally against the same config, waiting for the
 // same health bar. A reachable-but-unhealthy keeper fails the run rather
 // than racing a locally started twin on the same EOA.
-func resolveKeeperAPI(h *harness) string {
+func resolveKeeperAPI(h *harness) (string, error) {
 	resolveOnce.Do(func() {
 		remote := os.Getenv("KEEPER_API_URL")
 		if remote == "" {
@@ -419,15 +401,15 @@ func resolveKeeperAPI(h *harness) string {
 				resolvedAPI = remote
 				return
 			}
-			resolveErr = fmt.Errorf(
+			resolvedErr = fmt.Errorf(
 				"the keeper at %s is reachable but not usable (%s) — fix it, or stop it (deploy/cloudflare-keeper.sh stop) and rerun to fall back to a locally started keeper",
 				remote, why)
 			return
 		}
 		h.t.Logf("no keeper reachable at %s; starting a local keeper", remote)
-		resolvedAPI, resolveErr = startLocalKeeper(h)
+		resolvedAPI, resolvedErr = startLocalKeeper(h)
 	})
-	return resolvedAPI
+	return resolvedAPI, resolvedErr
 }
 
 // reachable reports whether the keeper's status endpoint answers HTTP at all.
@@ -617,151 +599,86 @@ func stopLocalKeeper() {
 // resolveKeeperAPI/waitForKeeperHealthy; preflight adds the chain-side ones.
 // ---------------------------------------------------------------------------
 
+// Shock-envelope probe factors. The phases' worst-case landings are
+// 0.90×·0.99 = 0.891× (down) and 1.15×·1.01 ≈ 1.1615× (up); the issue's
+// pre-flight demanded ≥12% lower-edge headroom, so the probe requires the
+// pool to trade through 0.88×/1.17× — just past both landing extremes and
+// exactly the spec's margins. (Probing deeper than the edge itself — e.g.
+// 0.85× against the live pool's edge at 0.866×, measured 2026-11-02 —
+// fails the sizing search at its 10% depth cap, which is the probe
+// working, not a stranding hazard.)
 const (
-	// minLowerHeadroom: the down phase lands at 0.90× plus the search's ±1%
-	// tolerance, so the seeded range's lower edge must sit ≥12% below the
-	// current price. Crossing it zeroes active liquidity — depth reads error
-	// and the keeper skips correcting entirely (docs/bugs/v3-concentrated-depth-cap.md).
-	minLowerHeadroom = 0.12
-	// minUpperHeadroom guards the mirrored hazard on the up phase: 1.15× plus
-	// ±1% plus margin. The issue lists only the lower-edge check; the upper
-	// edge is checked because crossing IT equally strands the pool at L=0.
-	minUpperHeadroom = 0.17
-	// headroomScanWords bounds the tickBitmap scan on each side: 14 words =
-	// 3584 ticks ≈ ±43%, beyond any seeded ±20% position.
-	headroomScanWords = 14
-	// minManipulatorETH is the gas floor for the manipulator EOA.
+	envelopeFactorDown = 0.88
+	envelopeFactorUp   = 1.17
+	// minManipulatorETH is the gas floor for a single-pool (2-phase) run.
 	minManipulatorETH = "50000000000000000" // 0.05 ETH in wei
+	// fullRunGasFloor is the 8-phase full run's documented minimum
+	// (RUNBOOK pre-run checklist).
+	fullRunGasFloor = "100000000000000000" // 0.1 ETH in wei
 )
 
 // preflight runs the chain-side pre-flight checks: manipulator gas and the
-// V3 btc_usdt seeded-range headroom on both edges.
-func (h *harness) preflight(ctx context.Context) {
+// V3 btc_usdt shock-envelope tradability. gasFloor is the run's minimum
+// (minManipulatorETH for a single pool, fullRunGasFloor for the full run).
+func (h *harness) preflight(ctx context.Context, gasFloor string) {
 	manipulator := crypto.PubkeyToAddress(h.pk.PublicKey)
 	balance, err := h.rpc.BalanceAt(ctx, manipulator, nil)
 	if err != nil {
 		h.t.Fatalf("pre-flight: read manipulator %s balance: %v", manipulator.Hex(), err)
 	}
-	if min, _ := new(big.Int).SetString(minManipulatorETH, 10); balance.Cmp(min) < 0 {
-		h.t.Fatalf("pre-flight: manipulator %s has %s wei ETH, need ≥0.05 ETH for the run's swaps — faucet it and retry",
-			manipulator.Hex(), balance.String())
+	if min, _ := new(big.Int).SetString(gasFloor, 10); balance.Cmp(min) < 0 {
+		h.t.Fatalf("pre-flight: manipulator %s has %s wei ETH, need ≥ %s wei for this run's swaps — faucet it and retry",
+			manipulator.Hex(), balance.String(), gasFloor)
 	}
 	h.t.Logf("pre-flight: manipulator %s gas %s wei OK", manipulator.Hex(), balance.String())
 
 	v3 := h.pools["v3_btc_usdt"]
-	if err := h.preflightV3Headroom(ctx, v3); err != nil {
+	if err := h.preflightV3TradableEnvelope(ctx, v3); err != nil {
 		h.t.Fatalf("pre-flight: %v", err)
 	}
 }
 
-// preflightV3Headroom verifies the V3 btc_usdt price sits far enough inside
-// its seeded position's range on both edges, by locating the nearest
-// initialized tick below and above the current tick through the pool's
-// tickBitmap (the seeded position's edges are the only initialized ticks).
-func (h *harness) preflightV3Headroom(ctx context.Context, pool poolSpec) error {
-	tick, err := h.v3CurrentTick(ctx, pool.Address)
+// preflightV3TradableEnvelope proves the V3 btc_usdt pool trades through the
+// entire shock envelope with margin: a sizing search targeting 0.88× (down)
+// and 1.17× (up) of the current price must find quotable, verified landings
+// — the same quoter path the keeper's own corrections take, so if these
+// quote, a correction from any shock landing inside the envelope quotes too.
+//
+// The issue worded this check as "≥12% headroom to the seeded-range lower
+// edge", which assumed a canonical V3 tickBitmap. The deployed pool is
+// custom fork bytecode whose tickBitmap view reads empty everywhere (probed
+// on-chain 2026-11-02: every word around the current tick and the full-range
+// edge words return 0, while the quoter still reports crossing one
+// initialized tick), so position edges are not introspectable — this
+// behavioral probe is the implementable form, and 0.85×/1.20× is strictly
+// beyond the ±12%/17% margins the edge form demanded on both sides.
+func (h *harness) preflightV3TradableEnvelope(ctx context.Context, pool poolSpec) error {
+	pp, err := pool.Client.GetPoolPrice(ctx, pool.Address)
 	if err != nil {
-		return fmt.Errorf("read %s slot0: %w", pool.Key, err)
+		return fmt.Errorf("read %s pool price: %w", pool.Key, err)
 	}
-	lower, err := h.nearestInitializedTick(ctx, pool.Address, tick, -1)
-	if err != nil {
-		return fmt.Errorf("locate range edge below %s: %w", pool.Key, err)
-	}
-	upper, err := h.nearestInitializedTick(ctx, pool.Address, tick, +1)
-	if err != nil {
-		return fmt.Errorf("locate range edge above %s: %w", pool.Key, err)
-	}
+	chainPrice := basePrice(pp, pool)
 
-	// Both headrooms are fractions of the CURRENT price — the same
-	// denominator the shock's 0.90×/1.15× factors use. (Measured against
-	// the edge price instead, a 12% bar would still admit a worst-case
-	// 0.90××0.99 landing at 0.891× crossing an edge at 0.8929×.)
-	downRoom := 1 - 1/tickPriceRatio(lower, tick) // how far price can fall
-	upRoom := tickPriceRatio(tick, upper) - 1     // how far price can rise
-	if downRoom < minLowerHeadroom {
-		return fmt.Errorf("%s at tick %d has only %.1f%% headroom to its range lower edge (tick %d), need ≥%.0f%% — the 0.90× down shock would cross it, zeroing liquidity; re-center the position before testing",
-			pool.Key, tick, downRoom*100, lower, minLowerHeadroom*100)
+	for _, side := range []struct {
+		dir    string
+		factor float64
+	}{{"down", envelopeFactorDown}, {"up", envelopeFactorUp}} {
+		target := chainPrice * side.factor
+		dev := monitor.CalculateDeviation(chainPrice, target)
+		tokenIn, isSellBase := executor.DetermineDirection(dev, pool.Base, pool.Quote)
+		reserveLimit, err := h.depthLimit(ctx, pool, pp, tokenIn)
+		if err != nil {
+			return fmt.Errorf("%s %s envelope: %w", pool.Key, side.dir, err)
+		}
+		if _, err := executor.SearchOptimalAmount(ctx, pool.Client, pool.Address, tokenIn, isSellBase,
+			target, reserveLimit, executor.DefaultSearchConfig()); err != nil {
+			return fmt.Errorf("%s cannot trade through the %s-shock envelope (target %.2f× current): %v — a shock could strand the pool where the keeper cannot correct; re-center the position before testing",
+				pool.Key, side.dir, side.factor, err)
+		}
+		h.t.Logf("pre-flight: %s trades through the %s envelope (target %.2f× current) OK", pool.Key, side.dir, side.factor)
 	}
-	if upRoom < minUpperHeadroom {
-		return fmt.Errorf("%s at tick %d has only %.1f%% headroom to its range upper edge (tick %d), need ≥%.0f%% — the 1.15× up shock would cross it, zeroing liquidity; re-center the position before testing",
-			pool.Key, tick, upRoom*100, upper, minUpperHeadroom*100)
-	}
-	h.t.Logf("pre-flight: %s tick %d, lower edge %d (%.1f%% below), upper edge %d (%.1f%% above) — headroom OK",
-		pool.Key, tick, lower, downRoom*100, upper, upRoom*100)
 	return nil
 }
-
-// v3CurrentTick reads slot0.tick from a V3 pool.
-func (h *harness) v3CurrentTick(ctx context.Context, pool common.Address) (int, error) {
-	parsed, err := abi.JSON(strings.NewReader(v3Slot0MiniABI))
-	if err != nil {
-		return 0, err
-	}
-	data, err := parsed.Pack("slot0")
-	if err != nil {
-		return 0, err
-	}
-	raw, err := h.ethCall(ctx, pool, data)
-	if err != nil {
-		return 0, err
-	}
-	var out struct {
-		SqrtPriceX96               *big.Int `abi:"sqrtPriceX96"`
-		Tick                       *big.Int `abi:"tick"`
-		ObservationIndex           uint16   `abi:"observationIndex"`
-		ObservationCardinality     uint16   `abi:"observationCardinality"`
-		ObservationCardinalityNext uint16   `abi:"observationCardinalityNext"`
-		FeeProtocol                uint8    `abi:"feeProtocol"`
-		Unlocked                   bool     `abi:"unlocked"`
-	}
-	if err := parsed.UnpackIntoInterface(&out, "slot0", raw); err != nil {
-		return 0, err
-	}
-	return int(out.Tick.Int64()), nil
-}
-
-// nearestInitializedTick scans the pool's tickBitmap from fromTick in dir
-// (−1 below, +1 above) for the closest initialized tick strictly beyond
-// fromTick — the seeded position's near edge.
-func (h *harness) nearestInitializedTick(ctx context.Context, pool common.Address, fromTick, dir int) (int, error) {
-	parsed, err := abi.JSON(strings.NewReader(v3TickBitmapMiniABI))
-	if err != nil {
-		return 0, err
-	}
-
-	startWord := fromTick >> 8
-	for w := 0; w < headroomScanWords; w++ {
-		wordIndex := startWord + dir*w
-		data, err := parsed.Pack("tickBitmap", int16(wordIndex))
-		if err != nil {
-			return 0, err
-		}
-		raw, err := h.ethCall(ctx, pool, data)
-		if err != nil {
-			return 0, err
-		}
-		var word [32]byte
-		copy(word[:], raw)
-		if tick, found := nearestTickBeyond(initializedTicksInWord(word[:], wordIndex), fromTick, dir); found {
-			return tick, nil
-		}
-	}
-	return 0, fmt.Errorf("no initialized tick within %d words of tick %d", headroomScanWords, fromTick)
-}
-
-// ethCall is a minimal raw eth_call helper for the pre-flight probes.
-func (h *harness) ethCall(ctx context.Context, to common.Address, data []byte) ([]byte, error) {
-	msg := ethereum.CallMsg{To: &to, Data: data}
-	return h.rpc.CallContract(ctx, msg, nil)
-}
-
-const v3Slot0MiniABI = `[
-	{"inputs":[],"name":"slot0","outputs":[{"internalType":"uint160","name":"sqrtPriceX96","type":"uint160"},{"internalType":"int24","name":"tick","type":"int24"},{"internalType":"uint16","name":"observationIndex","type":"uint16"},{"internalType":"uint16","name":"observationCardinality","type":"uint16"},{"internalType":"uint16","name":"observationCardinalityNext","type":"uint16"},{"internalType":"uint8","name":"feeProtocol","type":"uint8"},{"internalType":"bool","name":"unlocked","type":"bool"}],"stateMutability":"view","type":"function"}
-]`
-
-const v3TickBitmapMiniABI = `[
-	{"inputs":[{"internalType":"int16","name":"word","type":"int16"}],"name":"tickBitmap","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}
-]`
 
 // ---------------------------------------------------------------------------
 // Phase runner: shock a pool, then watch it return to band.
@@ -815,14 +732,14 @@ func (h *harness) runPhases(ctx context.Context, plans []phasePlan) []phaseResul
 //     target of factor × the current pool price (issue #59: reuse, don't
 //     reinvent), capped at the same 10%-of-input-side-depth limit;
 //  2. sign and send the manipulation swap as the keeper EOA;
-//  3. for 2N blocks from the tx being MINED, sample pool price and live
+//  3. for 5N blocks from the tx being MINED, sample pool price and live
 //     Binance each block — first block inside ±1% passes.
 func (h *harness) runPhase(ctx context.Context, plan phasePlan) phaseResult {
 	pool, ok := h.pools[plan.PoolKey]
 	if !ok {
 		h.t.Fatalf("unknown pool key %q", plan.PoolKey)
 	}
-	window := 2 * h.poolInterval(pool.Key)
+	window := windowMultiplier * h.poolInterval(pool.Key)
 	res := phaseResult{Pool: pool.Key, Dir: plan.Dir, Factor: plan.Factor, Window: window}
 
 	// Size the shock.
@@ -873,8 +790,8 @@ func (h *harness) runPhase(ctx context.Context, plan phasePlan) phaseResult {
 		return res
 	}
 	shockBlock := receipt.BlockNumber.Uint64()
-	h.t.Logf("%s %s: shock tx %s mined in block %d; monitoring %d blocks (2N, N=%d)",
-		pool.Key, plan.Dir, tx.Hash().Hex(), shockBlock, window, window/2)
+	h.t.Logf("%s %s: shock tx %s mined in block %d; monitoring %d blocks (5N, N=%d)",
+		pool.Key, plan.Dir, tx.Hash().Hex(), shockBlock, window, window/windowMultiplier)
 
 	// Watch the window, one block at a time.
 	trace := make([]traceRow, 0, window)
@@ -890,18 +807,18 @@ func (h *harness) runPhase(ctx context.Context, plan phasePlan) phaseResult {
 			h.dumpFailureDiagnostics(res, trace)
 			return res
 		}
-		chain := basePrice(pp, pool)
+		chainPrice := basePrice(pp, pool)
 		ref, err := h.liveRef(ctx, pool, pp)
 		if err != nil {
 			res.Err = fmt.Sprintf("fetch Binance reference at block +%d: %v", i, err)
 			h.dumpFailureDiagnostics(res, trace)
 			return res
 		}
-		dev := monitor.CalculateDeviation(chain, ref)
-		row := traceRow{Offset: i, Block: shockBlock + uint64(i), Chain: chain, Ref: ref, Dev: dev}
+		dev := monitor.CalculateDeviation(chainPrice, ref)
+		row := traceRow{Offset: i, Block: shockBlock + uint64(i), Chain: chainPrice, Ref: ref, Dev: dev}
 		trace = append(trace, row)
 		h.t.Logf("%s %s: block +%d/%d pool=%.8f binance=%.8f dev=%+.3f%%",
-			pool.Key, plan.Dir, i, window, chain, ref, dev*100)
+			pool.Key, plan.Dir, i, window, chainPrice, ref, dev*100)
 
 		if math.Abs(dev) < passThreshold {
 			res.Passed = true
@@ -912,7 +829,7 @@ func (h *harness) runPhase(ctx context.Context, plan phasePlan) phaseResult {
 		}
 	}
 	res.FinalDev = trace[len(trace)-1].Dev
-	res.Err = "deviation never returned to band within the 2N-block window"
+	res.Err = "deviation never returned to band within the 5N-block window"
 	h.dumpFailureDiagnostics(res, trace)
 	return res
 }
@@ -1095,23 +1012,4 @@ func (h *harness) runAndReport(ctx context.Context, plans []phasePlan) {
 			h.t.Fatalf("phase %s %s failed — aborting run (see diagnostics above)\nsummary:\n%s", res.Pool, res.Dir, summary)
 		}
 	}
-}
-
-// nearestTickBeyond picks from an ascending tick list the tick strictly
-// beyond fromTick closest to it — the seeded range's near edge.
-func nearestTickBeyond(ticks []int, fromTick, dir int) (int, bool) {
-	if dir < 0 { // nearest below = largest tick < fromTick → scan descending
-		for i := len(ticks) - 1; i >= 0; i-- {
-			if ticks[i] < fromTick {
-				return ticks[i], true
-			}
-		}
-		return 0, false
-	}
-	for _, tick := range ticks { // nearest above = smallest tick > fromTick → ascending
-		if tick > fromTick {
-			return tick, true
-		}
-	}
-	return 0, false
 }

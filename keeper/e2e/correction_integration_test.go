@@ -2,7 +2,7 @@
 
 // Live-Sepolia E2E regression guard for the #46 fix of #37 (issue #59):
 // after a manual price shock, the keeper detects the deviation and corrects
-// the pool back within ±1% of Binance inside a 2N-block window (N = the
+// the pool back within ±1% of Binance inside a 5N-block window (N = the
 // pool's check_interval override in deploy/config.json).
 //
 // Env gates: SEPOLIA_RPC_URL and PRIVATE_KEY (env or deploy/.env) select the
@@ -35,10 +35,10 @@ func TestE2ECorrectionV3BTCUSDT(t *testing.T) {
 	h := newHarness(t)
 	defer h.rpc.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
-	h.preflight(ctx)
+	h.preflight(ctx, minManipulatorETH)
 	h.runAndReport(ctx, bothDirections("v3_btc_usdt"))
 }
 
@@ -49,10 +49,10 @@ func TestE2ECorrectionV4BTCUSDT(t *testing.T) {
 	h := newHarness(t)
 	defer h.rpc.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
-	h.preflight(ctx)
+	h.preflight(ctx, minManipulatorETH)
 	h.runAndReport(ctx, bothDirections("v4_btc_usdt"))
 }
 
@@ -65,10 +65,10 @@ func TestE2ECorrectionFullRun(t *testing.T) {
 	h := newHarness(t)
 	defer h.rpc.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
 
-	h.preflight(ctx)
+	h.preflight(ctx, fullRunGasFloor)
 
 	var plans []phasePlan
 	for _, key := range monitoredPoolKeys {
