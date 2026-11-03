@@ -151,32 +151,44 @@ func TestSearchOvershootsOnDeeplyDeviatedPool(t *testing.T) {
 // TestSearchUnderDepthCapCannotDrainThePool locks the issue-#38 guardrail:
 // whatever the search would like to propose, the reserve limit fed to it caps
 // the input at SearchConfig.ReserveLimitFraction of the pool's input-side
-// depth. On the incident's inverted pool the ±1% target sits ~5.6e16 wei in
-// (≈192× the ETH side), so under a 10% cap — of either the incident-time
-// 0.00029 ETH side or the seeded 0.1 ETH side — no candidate can reach it and
-// the search must report "no swap amount found" instead of proposing the
-// 0.326912 ETH drain the old 1M-token budget allowed.
+// depth. Under the incident-time 0.00029 ETH side the ±1% target needs
+// ≈9.493e15 wei (32.5× that side, constant-product closed form) — far past a
+// 10% cap — so the search must report "no swap amount found" instead of
+// proposing the 0.326912 ETH drain the old 1M-token budget allowed. Under a
+// seeded 0.1 ETH side's 10% cap (1e16 wei) that same amount is in-cap, so
+// since the #59 limit-rung fix the search finds it — and the guardrail that
+// matters, never exceeding the cap, is asserted on the found candidate.
 func TestSearchUnderDepthCapCannotDrainThePool(t *testing.T) {
 	ctx := context.Background()
 	caps := []struct {
-		name string
-		cap  *big.Int
+		name        string
+		cap         *big.Int
+		expectFound bool
 	}{
-		{"10% of the incident-time ETH side", new(big.Int).Div(incidentQuoter().reserveBase, big.NewInt(10))},
-		{"10% of the seeded 0.1 ETH side", big.NewInt(1e16)},
+		{"10% of the incident-time ETH side", new(big.Int).Div(incidentQuoter().reserveBase, big.NewInt(10)), false},
+		{"10% of the seeded 0.1 ETH side", big.NewInt(1e16), true},
 	}
 
 	for _, tc := range caps {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := SearchOptimalAmount(
+			result, err := SearchOptimalAmount(
 				ctx, incidentQuoter(), common.Address{}, mockBase, true,
 				incidentTarget, tc.cap, DefaultSearchConfig(),
 			)
-			if err == nil {
-				t.Fatal("search must not accept a candidate when the depth cap keeps every rung out of the ±1% window")
+			if !tc.expectFound {
+				if err == nil {
+					t.Fatal("search must not accept a candidate when the depth cap keeps every rung out of the ±1% window")
+				}
+				if !strings.Contains(err.Error(), "no swap amount found") {
+					t.Errorf("error should report no candidate, got: %v", err)
+				}
+				return
 			}
-			if !strings.Contains(err.Error(), "no swap amount found") {
-				t.Errorf("error should report no candidate, got: %v", err)
+			if err != nil {
+				t.Fatalf("search must find the in-cap candidate: %v", err)
+			}
+			if result.AmountIn.Cmp(tc.cap) > 0 {
+				t.Errorf("amountIn %s wei exceeds the depth cap %s wei", result.AmountIn, tc.cap)
 			}
 		})
 	}

@@ -149,6 +149,28 @@ npm install
 npm run dev
 ```
 
+### E2E Correction Test (live Sepolia)
+
+A regression guard for the keeper's correction loop: the test manually shocks each monitored non-V2 pool (0.90× down, then 1.15× up) and verifies the keeper restores the price within ±1% of Binance inside a 5N-block window (N = the pool's `check_interval` override). Manual runs only — behind the `integration` build tag and an env gate, so the hermetic `go test ./...` suite is unaffected.
+
+```bash
+cd keeper
+
+# Single pool, both directions
+go test -tags integration ./e2e/ -run TestE2ECorrectionV3BTCUSDT -v -timeout 25m
+go test -tags integration ./e2e/ -run TestE2ECorrectionV4BTCUSDT -v -timeout 25m
+
+# Full run: v3_btc_usdt → v4_btc_usdt → v4_eth_usdt → v4_eth_btc, both directions each
+go test -tags integration ./e2e/ -run TestE2ECorrectionFullRun -v -timeout 50m
+```
+
+Requirements:
+- `SEPOLIA_RPC_URL` and `PRIVATE_KEY` (or a populated `deploy/.env`) — the key is the keeper EOA, which signs the shock swaps; the keeper signs the corrections.
+- Keeper EOA holds ≥ 0.05 ETH for gas (≥ 0.1 ETH for the full run); the test fails fast below the floor.
+- A keeper to correct the shock: the deployed one at `KEEPER_API_URL` (default the Cloudflare container) is used when healthy; if none is reachable, the harness builds and starts a local one from `deploy/config.json`. Force the local fallback with `KEEPER_API_URL=http://127.0.0.1:1`.
+
+The first failure aborts the run (non-zero exit) and prints a per-block price trace plus the pool's correction log. Pre-flight checks, keeper health policy, and the known first-in-band limitation are documented in [`keeper/e2e/RUNBOOK.md`](keeper/e2e/RUNBOOK.md).
+
 ## Project Structure
 
 ```text

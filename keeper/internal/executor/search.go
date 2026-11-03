@@ -124,7 +124,18 @@ func SearchOptimalAmount(
 		prevDev = -1.0
 	}
 
+	// The cap is always the final rung: powers of two alone can leave the
+	// interval (last rung, limit] unprobed, hiding corrections sized inside
+	// the cap (issue #59: a +14.3% shock needed 6.93% of the input reserve —
+	// between the 512e12 rung and the 959e12 cap — and went uncorrected).
+	var rungs []*big.Int
 	for amount := big.NewInt(searchFloorWei); amount.Cmp(reserveLimit) <= 0; amount.Lsh(amount, 1) {
+		rungs = append(rungs, new(big.Int).Set(amount))
+	}
+	if len(rungs) > 0 && rungs[len(rungs)-1].Cmp(reserveLimit) != 0 {
+		rungs = append(rungs, new(big.Int).Set(reserveLimit))
+	}
+	for _, amount := range rungs {
 		dev, err := probe(amount)
 		if err != nil {
 			continue

@@ -27,17 +27,27 @@ type WSClient struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// headWatchdog bounds how long a subscription may stay silent before
+	// the connection is assumed wedged (half-open TCP / silently dropped
+	// NAT entry: no heads, no sub.Err()) and is force-reconnected. Sepolia
+	// blocks every ~12s, so 90s means ~7 missed blocks. Shrunk by tests.
+	headWatchdog time.Duration
 }
+
+// defaultHeadWatchdog is the silence bound NewWSClient installs.
+const defaultHeadWatchdog = 90 * time.Second
 
 // NewWSClient creates a new WebSocket client.
 func NewWSClient(wsURL string) *WSClient {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &WSClient{
-		wsURL:  wsURL,
-		blocks: make(chan BlockHeader, 64),
-		errs:   make(chan error, 8),
-		ctx:    ctx,
-		cancel: cancel,
+		wsURL:        wsURL,
+		blocks:       make(chan BlockHeader, 64),
+		errs:         make(chan error, 8),
+		ctx:          ctx,
+		cancel:       cancel,
+		headWatchdog: defaultHeadWatchdog,
 	}
 }
 
@@ -103,14 +113,21 @@ func (c *WSClient) connect() error {
 	if err != nil {
 		return fmt.Errorf("failed to dial WebSocket: %w", err)
 	}
-	defer rpcClient.Close()
 
 	headCh := make(chan *types.Header)
 	sub, err := rpcClient.EthSubscribe(c.ctx, headCh, "newHeads")
 	if err != nil {
+		rpcClient.Close()
 		return fmt.Errorf("failed to subscribe to newHeads: %w", err)
 	}
-	defer sub.Unsubscribe()
+	// Close the client BEFORE unsubscribing (deferred calls run LIFO): a
+	// wedged peer never answers eth_unsubscribe, and Client.Unsubscribe
+	// blocks on that ack — Client.Close tears subscriptions down without
+	// waiting for the peer, letting the watchdog path return promptly.
+	defer func() {
+		rpcClient.Close()
+		sub.Unsubscribe()
+	}()
 
 	for {
 		select {
@@ -118,6 +135,11 @@ func (c *WSClient) connect() error {
 			return nil
 		case err := <-sub.Err():
 			return fmt.Errorf("subscription error: %w", err)
+		case <-time.After(c.headWatchdog):
+			// A silent subscription is a wedged one: without this bound a
+			// half-open connection waits for heads forever and the keeper
+			// stops processing blocks without logging anything.
+			return fmt.Errorf("no newHeads for %s — assuming wedged subscription, reconnecting", c.headWatchdog)
 		case header := <-headCh:
 			bh := BlockHeader{
 				Number:    header.Number.Uint64(),
