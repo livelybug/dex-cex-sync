@@ -1,0 +1,23 @@
+# Render Blueprint: deploy the Go keeper as a Docker web service.
+# Dockerfile builds with CGO (go-sqlite3 needs gcc) and bakes deploy/config.json
+# + deploy/contracts.json into the image. Every push to main redeploys.
+services:
+  - type: web
+    name: dex-keeper
+    runtime: docker
+    plan: free
+    branch: main
+    autoDeployTrigger: commit # default, explicit: redeploy on every push to main
+    dockerfilePath: ./keeper/Dockerfile
+    healthCheckPath: /api/keeper-status
+    envVars:
+      # Keeper binds :8080 (api_port in deploy/config.json); tell Render to use it.
+      - key: PORT
+        value: 8080
+      # Secrets: entered in the Render Dashboard on first Blueprint apply, never committed.
+      - key: PRIVATE_KEY
+        sync: false
+      - key: SEPOLIA_RPC_URL
+        sync: false
+      - key: SEPOLIA_WS_URL
+        sync: false
