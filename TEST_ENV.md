@@ -12,12 +12,7 @@
 
 ## 1. 确认配置文件
 
-`deploy/.env` 已预填 Sepolia RPC 和 Keeper 私钥，确认以下三项存在即可：
-
-```
-SEPOLIA_RPC_URL=https://...
-SEPOLIA_WS_URL=wss://...
-PRIVATE_KEY=...
+根据`deploy/.env.example` 填
 ```
 
 KEEPER_ADDR 已不再需要——Keeper 地址由 `PRIVATE_KEY` 推导（DEPLOYMENT.md §6）。
