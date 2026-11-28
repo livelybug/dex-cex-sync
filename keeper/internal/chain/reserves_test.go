@@ -9,7 +9,9 @@ package chain
 //   - V3: liquidity-derived virtual depth (slot0.sqrtPriceX96 + liquidity())
 //     — the repo seeds V3 pools with a ±20% concentrated position, so
 //     balanceOf(pool) holds only the in-range inventory and understates swap
-//     depth ~11.6× (issue #48). See v3.go GetReserves.
+//     depth ~11.6× (issue #48). Out of range (liquidity() = 0) the fallback
+//     is balanceOf(pool) — V3 pools custody their own funds, so that IS the
+//     position's one-sided inventory (issue #63). See v3.go GetReserves.
 //   - V4: liquidity-derived full-range amounts — all pools share one
 //     PoolManager, so balanceOf(PoolManager) per currency conflates every pool
 //     using that currency (in this deployment BTC, ETH and USDT are each used
@@ -30,13 +32,10 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-// erc20BalanceOfABI is the minimal ERC20 slice the reserves fake dispatches
-// on. Production V3 depth is liquidity-derived (issue #48), so nothing outside
-// tests reads balances anymore; the fake still answers balanceOf so the V3
-// test can assert it is never consulted.
-const erc20BalanceOfABI = `[
-	{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"balanceOf","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}
-]`
+// erc20BalanceOfABI (v3.go) is the minimal ERC20 slice the reserves fake
+// dispatches on. The V3 in-range test uses it to assert balanceOf is never
+// consulted (depth is liquidity-derived, issue #48); the out-of-range test
+// uses it to assert the balanceOf fallback (issue #63).
 
 // reservesRPC answers eth_call by selector: getReserves (V2 pair), token0/
 // token1 (V2 pair or V3 pool), slot0/liquidity (V3 pool) and balanceOf (ERC20,
@@ -243,13 +242,65 @@ func TestV3GetReservesDerivesLiquidityDepth(t *testing.T) {
 			t.Errorf("balanceOf consulted on token %s for %v; V3 depth must be liquidity-derived, not balance-sourced", token.Hex(), calls)
 		}
 	}
+}
 
-	// Zero active liquidity (price outside every position's range) is an
-	// error, not (0, 0): the keeper's depth cap then skips the correction
-	// instead of sizing one against no depth.
-	rpcAPI.liquidity = big.NewInt(0)
-	if _, err := client.GetReserves(context.Background(), pool); err == nil {
-		t.Errorf("GetReserves on zero-liquidity pool returned nil error, want error")
+// TestV3GetReservesFallsBackToBalancesWhenOutOfRange pins the V3 arm of issue
+// #63: a ±20%-seeded pool whose price drifted below every position's range
+// reports liquidity() = 0, and GetReserves used to error on that —
+// poolDepthLimit then skipped every correction, so the btc_usdt pool sat at
+// −100% deviation with no way to self-heal. Out of range, a V3 pool custody
+// its own funds and holds the position's full one-sided inventory, so
+// balanceOf(pool) is the real deliverable depth and must become the fallback.
+// It only sets the search ceiling: the quoter landing check and the ±1%
+// target check still bound the actual swap size.
+//
+// Every input below is captured from the stuck pool on Sepolia (2026-11-28,
+// pool 0xe2F57390C759065159DA0fe8391C0c88964C8085, btc_usdt) — sqrtPriceX96
+// pinned at the protocol floor (TickMath.MIN_SQRT_RATIO + 1), tick at the
+// bottom-most tick — so this test doubles as incident documentation.
+func TestV3GetReservesFallsBackToBalancesWhenOutOfRange(t *testing.T) {
+	pool := common.HexToAddress("0xe2F57390C759065159DA0fe8391C0c88964C8085")
+	token0 := common.HexToAddress("0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B")
+	token1 := common.HexToAddress("0x921368666E8BeaD92fE8548C1F95004e3f1AF07e")
+
+	// Pool-side balances captured live: the position's one-sided base
+	// inventory plus idle quote sitting in the pool.
+	balance0, _ := new(big.Int).SetString("129467729068880495", 10)
+	balance1, _ := new(big.Int).SetString("162332590080000000016", 10)
+
+	rpcAPI := &reservesRPC{
+		t:            t,
+		token0:       token0,
+		token1:       token1,
+		balances:     map[common.Address]*big.Int{token0: balance0, token1: balance1},
+		sqrtPriceX96: big.NewInt(4295128740), // TickMath.MIN_SQRT_RATIO + 1
+		tick:         big.NewInt(-887272),
+		liquidity:    big.NewInt(0),
+	}
+	client := NewV3Client(newReservesEthClient(t, rpcAPI), common.Address{}, common.Address{}, common.Address{})
+
+	reserves, err := client.GetReserves(context.Background(), pool)
+	if err != nil {
+		t.Fatalf("GetReserves() error = %v, want balanceOf fallback on zero-liquidity pool", err)
+	}
+	if reserves.Reserve0.Cmp(balance0) != 0 {
+		t.Errorf("Reserve0 = %s, want balanceOf(pool) %s", reserves.Reserve0, balance0)
+	}
+	if reserves.Reserve1.Cmp(balance1) != 0 {
+		t.Errorf("Reserve1 = %s, want balanceOf(pool) %s", reserves.Reserve1, balance1)
+	}
+
+	// The fallback must have asked both tokens about the pool's account.
+	for _, token := range []common.Address{token0, token1} {
+		asked := false
+		for _, account := range rpcAPI.balanceOfCalls[token] {
+			if account == pool {
+				asked = true
+			}
+		}
+		if !asked {
+			t.Errorf("balanceOf on token %s never asked about pool %s; out-of-range depth must fall back to pool balances", token.Hex(), pool.Hex())
+		}
 	}
 }
 

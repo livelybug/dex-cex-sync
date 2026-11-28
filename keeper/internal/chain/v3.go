@@ -295,12 +295,19 @@ func (c *V3Client) poolTokenOutAndFee(ctx context.Context, poolAddr, tokenIn com
 // SearchOptimalAmount could never land the pool inside ±1% (issue #48).
 //
 // A pool with zero active liquidity (price outside every position's range)
-// yields no derivable depth: an error is returned so the keeper's
-// poolDepthLimit skips the correction rather than guess a size.
+// falls back to ERC20.balanceOf(pool) on both sides (issue #63): V3 pools
+// custody their own funds — unlike V4's shared vault — so out of range the
+// balance IS the position's full one-sided inventory, the real deliverable
+// depth. Pre-#63 this case errored, poolDepthLimit skipped every correction,
+// and a pool that drifted out of its seeded band (btc_usdt, −100% deviation)
+// could never self-heal. The balance only sets the search ceiling; the actual
+// swap size stays bounded by the quoter landing check and the ±1% target
+// check.
 //
-// Note for cap readers: these figures are virtual depth, not inventory — a
-// cap set as a fraction of them bounds price impact, not how much of the
-// position's real token holdings a correction can draw.
+// Note for cap readers: the in-range figures are virtual depth, not
+// inventory — a cap set as a fraction of them bounds price impact, not how
+// much of the position's real token holdings a correction can draw. The
+// out-of-range fallback figures are real balances.
 func (c *V3Client) GetReserves(ctx context.Context, poolAddress common.Address) (*Reserves, error) {
 	poolABI, err := abi.JSON(strings.NewReader(v3PoolABI))
 	if err != nil {
@@ -332,16 +339,42 @@ func (c *V3Client) GetReserves(ctx context.Context, poolAddress common.Address) 
 	if err := c.callContract(ctx, poolAddress, poolABI, "liquidity", &liquidity); err != nil {
 		return nil, fmt.Errorf("failed to get liquidity for pool %s: %w", poolAddress.Hex(), err)
 	}
-	if liquidity == nil || liquidity.Sign() == 0 {
-		return nil, fmt.Errorf("V3 pool %s has no active liquidity (price outside every position's range); cannot derive swap depth", poolAddress.Hex())
-	}
 
-	reserve0, reserve1 := fullRangeReserves(liquidity, slot0Result.SqrtPriceX96)
+	var reserve0, reserve1 *big.Int
+	if liquidity != nil && liquidity.Sign() > 0 {
+		reserve0, reserve1 = fullRangeReserves(liquidity, slot0Result.SqrtPriceX96)
+	} else {
+		// Out of range (issue #63): the pool holds the position's full
+		// one-sided inventory, so the ERC20 balances are the depth.
+		var err error
+		reserve0, err = c.erc20BalanceOf(ctx, token0Addr, poolAddress)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get token0 balance of pool %s: %w", poolAddress.Hex(), err)
+		}
+		reserve1, err = c.erc20BalanceOf(ctx, token1Addr, poolAddress)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get token1 balance of pool %s: %w", poolAddress.Hex(), err)
+		}
+		log.Printf("V3 GetReserves: pool=%s out of range (liquidity=0); using pool ERC20 balances as depth", poolAddress.Hex())
+	}
 
 	log.Printf("V3 GetReserves: pool=%s token0=%s token1=%s reserve0=%s reserve1=%s",
 		poolAddress.Hex(), token0Addr.Hex(), token1Addr.Hex(), reserve0.String(), reserve1.String())
 
 	return &Reserves{Reserve0: reserve0, Reserve1: reserve1}, nil
+}
+
+// erc20BalanceOf reads an ERC20's balanceOf via eth_call.
+func (c *V3Client) erc20BalanceOf(ctx context.Context, token, account common.Address) (*big.Int, error) {
+	parsed, err := abi.JSON(strings.NewReader(erc20BalanceOfABI))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse ERC20 balanceOf ABI: %w", err)
+	}
+	var balance *big.Int
+	if err := c.callContract(ctx, token, parsed, "balanceOf", &balance, account); err != nil {
+		return nil, fmt.Errorf("eth_call balanceOf on %s failed: %w", token.Hex(), err)
+	}
+	return balance, nil
 }
 
 func (c *V3Client) callContract(ctx context.Context, contractAddr common.Address, parsed abi.ABI, method string, result any, args ...any) error {
@@ -372,6 +405,12 @@ const v3PoolABI = `[
 	{"inputs":[],"name":"token1","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},
 	{"inputs":[],"name":"fee","outputs":[{"internalType":"uint24","name":"","type":"uint24"}],"stateMutability":"view","type":"function"},
 	{"inputs":[],"name":"liquidity","outputs":[{"internalType":"uint128","name":"","type":"uint128"}],"stateMutability":"view","type":"function"}
+]`
+
+// erc20BalanceOfABI is the minimal ERC20 slice the out-of-range reserves
+// fallback reads pool inventory with (issue #63); the reserves tests fake it.
+const erc20BalanceOfABI = `[
+	{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"balanceOf","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}
 ]`
 
 const v3QuoterV2ABI = `[

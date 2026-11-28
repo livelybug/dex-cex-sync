@@ -154,16 +154,6 @@ function priceToSqrtPriceX96(
   return BigInt(Math.floor(sqrtPriceScaled));
 }
 
-function priceToTick(
-  price: number,
-  decimals0: number,
-  decimals1: number
-): number {
-  const decimalAdjust = 10 ** (decimals1 - decimals0);
-  const adjustedPrice = price * decimalAdjust;
-  return Math.floor(Math.log(adjustedPrice) / Math.log(1.0001));
-}
-
 function alignTick(tick: number, spacing: number): number {
   const snapped = Math.floor(tick / spacing) * spacing;
   const MIN_TICK = -887272;
@@ -347,6 +337,14 @@ async function main(): Promise<void> {
     let tickUpper: number;
     let sqrtPriceX96: bigint;
 
+    // Full range: a concentrated band can drift out of range, where
+    // liquidity() = 0 and the keeper cannot size corrections (#63).
+    // Same pattern as the V4 seeder in seed-v4-liquidity.ts. ±887220, not
+    // ±887272: 887272 is not a multiple of tick spacing 60, and alignTick's
+    // MIN_TICK clamp would hand the mint an unaligned tick → flipTick revert.
+    tickLower = -887220;
+    tickUpper = 887220;
+
     if (currentPrice > 0) {
       const d0 = decimals[pair.tokenA.symbol];
       const d1 = decimals[pair.tokenB.symbol];
@@ -356,20 +354,13 @@ async function main(): Promise<void> {
       const token1Dec = token0IsA ? d1 : d0;
       const priceToken1PerToken0 = token0IsA ? currentPrice : 1 / currentPrice;
 
-      const tick = priceToTick(priceToken1PerToken0, token0Dec, token1Dec);
-      const tickRange = Math.floor(Math.log(1.2) / Math.log(1.0001));
-      tickLower = tick - tickRange;
-      tickUpper = tick + tickRange;
-
       sqrtPriceX96 = priceToSqrtPriceX96(
         priceToken1PerToken0,
         token0Dec,
         token1Dec
       );
-      console.log(`  Current tick: ${tick}, range: [${tickLower}, ${tickUpper}]`);
+      console.log("  Seeding full range, initializing at Binance price");
     } else {
-      tickLower = -887272;
-      tickUpper = 887272;
       sqrtPriceX96 = BigInt("79228162514264337593543950336"); // 1 * 2^96
       console.log("  Using full-range (no Binance price)");
     }
