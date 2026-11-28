@@ -86,12 +86,13 @@ type Reserves struct {
 // correction can drain a pool side even if the search mis-sizes it.
 //
 // Per-version source of truth: V2 — the pair's getReserves(); V3 — virtual
-// depth derived from slot0.sqrtPriceX96 + liquidity() (this repo seeds V3
-// pools with a ±20% concentrated position, so balanceOf(pool) holds only the
-// in-range inventory and understates swap depth ~11.6×; see
-// V3Client.GetReserves); V4 — liquidity-derived full-range amounts (all V4
-// pools share one PoolManager, so per-currency balances conflate pools; see
-// V4Client.GetReserves).
+// depth derived from slot0.sqrtPriceX96 + liquidity() when in range (this
+// repo seeds V3 pools with a ±20% concentrated position, so balanceOf(pool)
+// holds only the in-range inventory and understates swap depth ~11.6×), with
+// an out-of-range balanceOf(pool) fallback when liquidity() == 0 (issue #63;
+// see V3Client.GetReserves); V4 — liquidity-derived full-range amounts (all
+// V4 pools share one PoolManager, so per-currency balances conflate pools;
+// see V4Client.GetReserves).
 type ReserveReader interface {
 	// GetReserves returns the pool's current per-side token amounts.
 	GetReserves(ctx context.Context, poolAddress common.Address) (*Reserves, error)
