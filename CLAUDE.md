@@ -21,7 +21,7 @@ dex-cex-sync/
 | 组件 | 技术 |
 |------|------|
 | 合约 | Solidity + Hardhat（部署）+ Foundry（测试） |
-| 后端 | Go（go-ethereum, go-sqlite3, net/http） |
+| 后端 | Go（go-ethereum, modernc.org/sqlite（纯 Go，免 CGO）, net/http） |
 | 前端 | React + ethers.js + MetaMask + Recharts |
 
 - If lack of knowledge or not fully confident due to lack of reference, use context7 MCP to check:
