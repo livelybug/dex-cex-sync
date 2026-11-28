@@ -290,11 +290,45 @@ contracts/scripts/
   burn-lp.ts                → Step 8: LP burn
   check-balances.ts         → Step 9: verify token/LP balances
   check-pool-state.ts       → Step 9: verify pool initialization
+  rescue-v4-pools.ts        → ops: land stuck V4 pools on Binance (see below)
+  rescue-v3-btc-usdt.ts     → ops: land a stranded V3 pool (see below)
 ```
 
 The three V4 liquidity scripts are re-run from `contracts/` via
 `npm run deploy-v4-liquidity-router`, `npm run seed-v4-liquidity`,
 `npm run verify-v4-liquidity`.
+
+### Pool rescue playbooks (ops, not deployment)
+
+Both scripts land a stuck pool back on the live Binance price when the keeper
+cannot: its cap is 10% of pool depth per correction, which can never close a
+deviation larger than ~21% in one swap (#64). All sizing is found with free
+`eth_call` quotes first; each step aborts before sending if the landing
+cannot be verified. Re-runs are safe — a pool already within ±1% is skipped.
+
+**`rescue-v4-pools.ts`** — `npm run rescue-v4-pools` (from `contracts/`).
+For the V4 `btcUsdt` + `ethUsdt` pools (keys come from `contracts/pools.json`,
+router from `deploy/contracts.json`). Run when a V4 pool sits far ABOVE
+Binance with its full-range liquidity intact. Per pool: read slot0/liquidity
+via `extsload`; bisect the draft quoter for the exact-input base sell that
+lands on the Binance price; if the quoter saturates (runaway regime), size
+closed-form from on-chain L with the 0.3% fee offset; `executeSwap` through
+the recorded V4SwapRouter; verify ±1% landed and liquidity unchanged. Prints
+`RESCUE-V4-OK` (exit 0) or `RESCUE-V4-INCOMPLETE` (exit 1). Requires: signer
+= V4SwapRouter owner (keeper EOA), pool over target (sell-base only), wallet
+funded with enough base token — it refuses to swap more than the wallet
+holds. Full story: `docs/bugs/v4-price-runaway.md` (#64).
+
+**`rescue-v3-btc-usdt.ts`** — `npm run rescue-v3-btc-usdt`. The V3 playbook
+for a pool stranded at/below its liquidity band (out of range, `liquidity()`
+= 0). Hardcoded to the v3 btc_usdt pool `0xe2F5…8085`; the same three steps
+cover the other V3 pools if they ever strand — change the pool/token
+constants. Steps: (1) mint a ±20% band around the Binance price from below
+(single-sided base, a full-range mint is impossible at the floor); (2)
+uncapped bisection swap to land on the Binance price; (3) mint the full-range
+position at the landed price. Prints `RESCUE-OK`. Requires: signer holds
+~0.01 base + 2000 USDTB for the mints. Full story:
+`docs/bugs/v3-out-of-range-uncorrectable.md` (#63).
 
 ---
 
