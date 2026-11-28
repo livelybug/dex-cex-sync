@@ -158,13 +158,13 @@ async function rescuePool(
   let amountIn: bigint;
   let quotedOut: bigint;
   const lo = 10n ** 12n; // search-floor-sized dust
-  // Upper bracket: 2x the closed-form full-range landing amount
-  // L*(1/sqrt(target) - 1/sqrt(price)), capped at the wallet balance. Floats
-  // are fine here — this only brackets the bisection, which then converges on
-  // quoter answers; the margin keeps the oversized-quote regime (where the
-  // draft quoter clamps at the pool's balance) out of the probe range.
-  const landing = Number(liqBefore) * (1 / Math.sqrt(target) - 1 / Math.sqrt(price));
-  const hi = wallet < BigInt(Math.floor(landing * 2)) ? wallet : BigInt(Math.floor(landing * 2));
+  // Upper bracket: the whole wallet. A closed-form cap would size from the
+  // ACTIVE liquidity and cannot see a concentrated band between the price and
+  // the target (crossing it needs band-scale input, ~917 BTC for the #64
+  // btc_usdt pool); the quoter answers DO see it, so bracket on them. In the
+  // runaway regime the quoter saturates and the bracket check below refuses,
+  // falling through to the closed-form sizing.
+  const hi = wallet;
   const pLo = await priceAfter(lo);
   const pHi = await priceAfter(hi);
   console.log(
