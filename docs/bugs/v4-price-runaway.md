@@ -7,9 +7,10 @@
   `TestSearchOptimalAmountProbesSubFloorCap`); `eth_usdt` landed +0.30% via the
   new `contracts/scripts/rescue-v4-pools.ts` and a live keeper run then fired a
   real correction that landed within ±1% (evidence below). `btc_usdt` was
-  landed from 6.87e14 to 199,462 (+233%) but is now blocked by the keeper
-  EOA's own 149.58M-USDT concentrated band — a different failure class, filed
-  as a follow-up issue (see "What is left open"). Issue
+  landed from 6.87e14 to 199,462 (+233%) and then blocked by the keeper EOA's
+  own 149.58M-USDT concentrated band — resolved later the same day when the
+  key holder burned the band and the pool was migrated to a fresh spacing-10
+  key seeded at Binance (verified −0.04%, see "What is left open"). Issue
   [#64](https://github.com/livelybug/dex-cex-sync/issues/64).
 - **Environment**: Sepolia; shared draft-era PoolManager
   `0xE03A1074c86CFeDd5C142C4F04F1a1536e203543`; v4 btc_usdt poolId
@@ -115,11 +116,17 @@ computed integers, never hand-typed zero-runs.
 
 ## What is left open
 
-- btc_usdt stays +233% because reaching 60k through the EOA's own band
-  [20k, 200k] needs ≈903 BTCB of input (L = 4.9e23 vs the 2.85e18 full-range
-  seed). The band is the EOA's position (149.58M USDTB of real funds,
-  minted via its 7702 delegate `execute(bytes32,bytes)` self-call with salt
-  `0xa644…`); burning it is a key-holder action outside this repo's routers
-  (`V4LiquidityRouter` is add-only, salt 0). Filed as a follow-up issue.
+- ~~btc_usdt stays +233%…~~ **Resolved 2026-11-28, later the same day** (issue
+  [#66](https://github.com/livelybug/dex-cex-sync/issues/66)): the key holder
+  burned the band (tx `0xf49bd4f0…`, block 12230119, −4.9036e23 over ticks
+  [99060, 122040]) and btc_usdt was migrated to a **fresh pool key — fee
+  3000, tickSpacing 10** — on the same PoolManager, initialized at the Binance
+  price (tx `0xa90d906d…`) and seeded full range ±887220 with
+  L = 2,433,483,100,413,890,302 (tx `0x3d459d3a…`). Both configs
+  (`deploy/contracts.json`, `contracts/pools.json`) point at it; verified
+  59,218.40 vs Binance 59,244.44 = −0.04% with the keeper tracking. The old
+  spacing-60 pool (`0xee5774ed…0be6995d`, price 199,462) is abandoned and
+  unmonitored. The UI needed no change — it addresses V4 pools through the
+  PoolManager and the keeper API, never the pool key.
 - The >21%-per-swap cap limitation stands by design; deep deviations go
   through `rescue-v4-pools.ts`.
