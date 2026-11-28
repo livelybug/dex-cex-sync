@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 // Store wraps a SQLite database connection for Keeper data.
@@ -16,7 +16,7 @@ type Store struct {
 // NewStore opens (or creates) the SQLite database at the given path and
 // applies any pending migrations.
 func NewStore(path string) (*Store, error) {
-	database, err := sql.Open("sqlite3", path)
+	database, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
 	}

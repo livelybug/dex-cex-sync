@@ -1,5 +1,5 @@
 # Render Blueprint: deploy the Go keeper as a Docker web service.
-# Dockerfile builds with CGO (go-sqlite3 needs gcc) and bakes deploy/config.json
+# Dockerfile builds a static keeper (pure-Go sqlite, no CGO) and bakes deploy/config.json
 # + deploy/contracts.json into the image. Every push to main redeploys.
 services:
   - type: web

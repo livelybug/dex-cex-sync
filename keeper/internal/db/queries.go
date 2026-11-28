@@ -319,6 +319,8 @@ func parseSQLiteTime(value string) (time.Time, error) {
 		time.RFC3339Nano,
 		time.RFC3339,
 		"2006-01-02 15:04:05.999999999-07:00",
+		// modernc.org/sqlite stores time.Time via Time.String().
+		"2006-01-02 15:04:05.999999999 -0700 MST",
 		"2006-01-02 15:04:05.999999999",
 		"2006-01-02 15:04:05-07:00",
 		"2006-01-02 15:04:05",

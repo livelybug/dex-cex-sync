@@ -361,7 +361,7 @@ dex-cex-sync/
 | 组件 | 技术栈 |
 |---|---|
 | 链上合约 | Solidity + Hardhat（部署脚本）+ Foundry（单元测试） |
-| 价格同步机器人 | Go（go-ethereum + go-sqlite3 + net/http） |
+| 价格同步机器人 | Go（go-ethereum + modernc.org/sqlite（纯 Go，免 CGO） + net/http） |
 | 前端 | React + ethers.js + MetaMask + Recharts |
 | 部署 | docker-compose |
 
