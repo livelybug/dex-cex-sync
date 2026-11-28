@@ -20,7 +20,7 @@
         "currency0": "0x5dF79d441D399BAdCf629B19c045d5ECF4C2326B",
         "currency1": "0x921368666E8BeaD92fE8548C1F95004e3f1AF07e",
         "fee": 3000,
-        "tick_spacing": 60,
+        "tick_spacing": 10,
         "hooks": "0x0000000000000000000000000000000000000000"
       },
       "ethUsdt": {

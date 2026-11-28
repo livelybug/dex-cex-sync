@@ -14,6 +14,7 @@
     "deploy-v4-liquidity-router": "hardhat run scripts/deploy-v4-liquidity-router.ts --network sepolia",
     "seed-v4-liquidity": "hardhat run scripts/seed-v4-liquidity.ts --network sepolia",
     "rescue-v3-btc-usdt": "hardhat run scripts/rescue-v3-btc-usdt.ts --network sepolia",
+    "rescue-v4-pools": "hardhat run scripts/rescue-v4-pools.ts --network sepolia",
     "verify-v4-liquidity": "hardhat run scripts/verify-v4-liquidity.ts --network sepolia",
     "burn-lp": "hardhat run scripts/burn-lp.ts --network sepolia",
     "verify": "hardhat run scripts/check-balances.ts --network sepolia && hardhat run scripts/check-pool-state.ts --network sepolia"
