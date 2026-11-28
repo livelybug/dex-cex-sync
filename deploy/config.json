@@ -3,7 +3,7 @@
   "sqlite_path": "/data/keeper.sqlite",
   "api_port": 8080,
   "binance_api_url": "https://api.binance.com",
-  "check_interval_blocks": 3,
+  "check_interval_blocks": 7,
   "check_interval_overrides": {
     "v3_btc_usdt": 3,
     "v4_btc_usdt": 3,

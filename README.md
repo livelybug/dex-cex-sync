@@ -45,7 +45,7 @@ Edit `deploy/.env` with:
 - `SEPOLIA_WS_URL`: Your Sepolia WebSocket URL (for the Keeper bot).
 - `PRIVATE_KEY`: Your deployment private key (without 0x prefix).
 
-No `KEEPER_ADDR` is needed: the keeper address is derived from `PRIVATE_KEY` at runtime (see DEPLOYMENT.md §6). That one derived address is also the `owner()` of all three Beta tokens — it signs every correction swap and is the only account that can `mint()` — so it is the address to fund with Sepolia ETH. A `KEEPER_ADDR` line in a legacy `.env` points at an old, unused account; do not fund it.
+No `KEEPER_ADDR` is needed: the keeper address is derived from `PRIVATE_KEY` at runtime (see DEPLOYMENT.md §6). That one derived address(0x338cC641Ef5c36B13A5425b25778E802b9cd51d3) is also the `owner()` of all three Beta tokens — it signs every correction swap and is the only account that can `mint()` — so it is the address to fund with Sepolia ETH. 
 
 ### 3. Deploy Contracts
 Install dependencies and run the deployment scripts:
