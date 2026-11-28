@@ -73,7 +73,12 @@ SearchOptimalAmount(quoter, pool, tokenIn, isSellBase, target, reserveLimit):
 
   prev ← (amount=1, dev = +1 if sell else −1)     # virtual bracket: the pool
                                                   # itself, before any swap
-  for amount = 1e12; amount ≤ reserveLimit; amount ×2:
+  rungs ← 1e12 doubling while ≤ reserveLimit,     # powers of two…
+          then reserveLimit itself                # …plus the cap as the final
+                                                  # rung, even below the 1e12
+                                                  # floor (#64: a sub-floor cap
+                                                  # used to mean zero probes)
+  for amount in rungs:
       dev ← probe(amount)
       if prev.dev and dev straddle zero:          # crossed the target
           bisect(prev.amount, amount):            # refineBetween — up to 48
@@ -157,10 +162,13 @@ rather than execute a swap whose landing price is unverified.
   over-sized swaps — it silently returns roughly the pool's entire balance. So
   "0 of N quotes failed" used to be technically true and completely useless; now the
   message distinguishes:
-  1. `reserve limit … below the search floor` — no candidates were even probed;
-  2. `all N candidate quotes failed` — every `eth_call` errored (quoter/address issue);
-  3. `N of M quotes landed outside the window (closest deviation …)` — quotes worked,
+  1. `all N candidate quotes failed` — every `eth_call` errored (quoter/address issue);
+  2. `N of M quotes landed outside the window (closest deviation …)` — quotes worked,
      nothing landed in ±1%.
+  (A third class — `reserve limit … below the search floor …; no candidates probed` —
+  existed until issue #64: a cap below the 1e12 floor left the ladder empty. The cap
+  is now always the final rung, so at least one candidate is always probed and a
+  sub-floor cap reports the honest "landed outside the window" error instead.)
 
 ## Explain like I'm five
 

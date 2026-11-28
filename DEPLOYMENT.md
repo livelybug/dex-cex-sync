@@ -290,11 +290,45 @@ contracts/scripts/
   burn-lp.ts                → Step 8: LP burn
   check-balances.ts         → Step 9: verify token/LP balances
   check-pool-state.ts       → Step 9: verify pool initialization
+  rescue-v4-pools.ts        → ops: land stuck V4 pools on Binance (see below)
+  rescue-v3-btc-usdt.ts     → ops: land a stranded V3 pool (see below)
 ```
 
 The three V4 liquidity scripts are re-run from `contracts/` via
 `npm run deploy-v4-liquidity-router`, `npm run seed-v4-liquidity`,
 `npm run verify-v4-liquidity`.
+
+### Pool rescue playbooks (ops, not deployment)
+
+Both scripts land a stuck pool back on the live Binance price when the keeper
+cannot: its cap is 10% of pool depth per correction, which can never close a
+deviation larger than ~21% in one swap (#64). All sizing is found with free
+`eth_call` quotes first; each step aborts before sending if the landing
+cannot be verified. Re-runs are safe — a pool already within ±1% is skipped.
+
+**`rescue-v4-pools.ts`** — `npm run rescue-v4-pools` (from `contracts/`).
+For the V4 `btcUsdt` + `ethUsdt` pools (keys come from `contracts/pools.json`,
+router from `deploy/contracts.json`). Run when a V4 pool sits far ABOVE
+Binance with its full-range liquidity intact. Per pool: read slot0/liquidity
+via `extsload`; bisect the draft quoter for the exact-input base sell that
+lands on the Binance price; if the quoter saturates (runaway regime), size
+closed-form from on-chain L with the 0.3% fee offset; `executeSwap` through
+the recorded V4SwapRouter; verify ±1% landed and liquidity unchanged. Prints
+`RESCUE-V4-OK` (exit 0) or `RESCUE-V4-INCOMPLETE` (exit 1). Requires: signer
+= V4SwapRouter owner (keeper EOA), pool over target (sell-base only), wallet
+funded with enough base token — it refuses to swap more than the wallet
+holds. Full story: `docs/bugs/v4-price-runaway.md` (#64).
+
+**`rescue-v3-btc-usdt.ts`** — `npm run rescue-v3-btc-usdt`. The V3 playbook
+for a pool stranded at/below its liquidity band (out of range, `liquidity()`
+= 0). Hardcoded to the v3 btc_usdt pool `0xe2F5…8085`; the same three steps
+cover the other V3 pools if they ever strand — change the pool/token
+constants. Steps: (1) mint a ±20% band around the Binance price from below
+(single-sided base, a full-range mint is impossible at the floor); (2)
+uncapped bisection swap to land on the Binance price; (3) mint the full-range
+position at the landed price. Prints `RESCUE-OK`. Requires: signer holds
+~0.01 base + 2000 USDTB for the mints. Full story:
+`docs/bugs/v3-out-of-range-uncorrectable.md` (#63).
 
 ---
 
@@ -334,6 +368,10 @@ V4:
   Quoter            0x61b3f2011a92d183c7dbadbda940a7555ccf9227
   SwapRouter        0xbA4FbC0A23C0790bAfca46cF2007f61c6e7b8290  (0x8F32…9511 deprecated 2026-10-17)
   LiquidityRouter   0xF361747dB4708c66D5AAc8B854a069741E4a3875
+  BTCB/USDTB poolId 0xfc4c9fa19699c3491407dff40f0e15255e16e68abe85b632b3511ecfe7595530  (fee 3000, tickSpacing 10)
+  ETHB/USDTB poolId 0xd13ec0a9edaf86aa6fe1039ca9fdb10f76a7e71de1a9272fe2b59687696ef2a0  (fee 3000, tickSpacing 60)
+  ETHB/BTCB  poolId 0x8db030bfb214678a2dbf1cbe4d932d5ce70077eba2a0adc7e05840aa183102f1  (fee 3000, tickSpacing 60)
+  (btc_usdt ts-60 poolId 0xee5774ed…0be6995d deprecated 2026-11-28 — see §14)
 
 Keeper:
   Address  0x338cC641Ef5c36B13A5425b25778E802b9cd51d3
@@ -437,3 +475,26 @@ npx wrangler secret list         # confirm the 4 secrets; re-set any missing fro
 ```
 
 Then `cloudflare-keeper.sh` works exactly as before. The only things truly lost are the SQLite price history (gone either way) and any minutes the plan was inactive.
+---
+
+## 14. 2026-11-28 — Issue #66: v4 btc_usdt migrated to a fresh spacing-10 pool
+
+The spacing-60 btc_usdt pool (poolId `0xee5774ed…0be6995d`) was walked to a
+runaway price (6.87e14) by EOA-signed Universal Router buys and then blocked
+at +233% by a 149.58M-USDTB concentrated band (details:
+`docs/bugs/v4-price-runaway.md`, #64). The key holder burned the band
+(tx `0xf49bd4f0…`, block 12230119, −4.9036e23 over ticks [99060, 122040]) and
+btc_usdt moved to a fresh pool key — fee 3000 + tickSpacing 10 — on the same
+PoolManager:
+
+- initialize at the Binance price: block 12230113, tx `0xa90d906d…`
+- full-range seed ±887220 (valid for spacing 10: 887220 = 10 × 88722),
+  L = 2,433,483,100,413,890,302: block 12230117, tx `0x3d459d3a…`
+- new poolId `0xfc4c9fa19699c3491407dff40f0e15255e16e68abe85b632b3511ecfe7595530`
+- configs updated: `deploy/contracts.json` (keeper) + `contracts/pools.json`
+  (TS scripts), both `tick_spacing: 60 → 10` for btcUsdt
+- verified live: 59,218.40 vs Binance 59,244.44 = −0.04%, keeper tracking
+
+The old spacing-60 pool is abandoned (price 199,462, unmonitored). The UI
+needed no change — it addresses V4 pools through the PoolManager and the
+keeper API, never the pool key.

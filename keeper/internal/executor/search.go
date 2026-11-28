@@ -57,7 +57,8 @@ const degenerateDeviation = 1e18
 // grows (selling base pushes the overpriced pool down, buying base pushes the
 // underpriced pool up) and starts on the correction side of zero: positive
 // when selling base, negative when buying. Strategy: double the candidate
-// amount from searchFloorWei up to reserveLimit until two rungs bracket the
+// amount from searchFloorWei up to reserveLimit — the cap itself is always
+// the final rung, even below the floor — until two rungs bracket the
 // deviation's sign change, then binary-refine between them toward the zero
 // crossing. If no candidate lands within ±1%, return an error saying whether
 // quotes reverted or landed outside the window. A quote whose
@@ -128,11 +129,15 @@ func SearchOptimalAmount(
 	// interval (last rung, limit] unprobed, hiding corrections sized inside
 	// the cap (issue #59: a +14.3% shock needed 6.93% of the input reserve —
 	// between the 512e12 rung and the 959e12 cap — and went uncorrected).
+	// That includes caps below the floor itself (issue #64: a runaway-price
+	// pool's cap was 1.09e10 wei, the ladder came out empty, and the keeper
+	// logged "no candidates probed" every cycle) — the cap-sized swap is the
+	// largest correction the cap permits, so it is probed too.
 	var rungs []*big.Int
 	for amount := big.NewInt(searchFloorWei); amount.Cmp(reserveLimit) <= 0; amount.Lsh(amount, 1) {
 		rungs = append(rungs, new(big.Int).Set(amount))
 	}
-	if len(rungs) > 0 && rungs[len(rungs)-1].Cmp(reserveLimit) != 0 {
+	if len(rungs) == 0 || rungs[len(rungs)-1].Cmp(reserveLimit) != 0 {
 		rungs = append(rungs, new(big.Int).Set(reserveLimit))
 	}
 	for _, amount := range rungs {
@@ -151,9 +156,6 @@ func SearchOptimalAmount(
 
 	if best != nil {
 		return best, nil
-	}
-	if attempts == 0 {
-		return nil, fmt.Errorf("reserve limit %s wei is below the search floor %d wei; no candidates probed", reserveLimit.String(), int64(searchFloorWei))
 	}
 	if failures == attempts {
 		return nil, fmt.Errorf("all %d candidate quotes failed; last error: %w", failures, lastQuoteErr)
