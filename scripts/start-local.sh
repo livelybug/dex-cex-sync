@@ -21,4 +21,4 @@ echo "RPC:    $SEPOLIA_RPC_URL"
 echo ""
 
 cd "$PROJECT_DIR/keeper"
-go run ./cmd/keeper
+./keeper
