@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Load environment variables
-source "$PROJECT_DIR/deploy/.env"
+source "$PROJECT_DIR/.env"
 
 export CONFIG_PATH="$PROJECT_DIR/deploy/config.json"
 export SQLITE_PATH="$PROJECT_DIR/keeper/data/keeper.db"
@@ -21,4 +21,4 @@ echo "RPC:    $SEPOLIA_RPC_URL"
 echo ""
 
 cd "$PROJECT_DIR/keeper"
-go run ./cmd/keeper
+./keeper

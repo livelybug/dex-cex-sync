@@ -16,7 +16,7 @@ set -euo pipefail
 CONTAINER_APP="dex-keeper-keepercontainer"
 WORKER_URL="https://dex-keeper.livelybug.workers.dev"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ENV_FILE="$SCRIPT_DIR/.env"
+ENV_FILE="./.env"
 
 die() { echo "error: $*" >&2; exit 1; }
 

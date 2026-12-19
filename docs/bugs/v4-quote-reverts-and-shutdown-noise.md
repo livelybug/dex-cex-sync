@@ -159,7 +159,7 @@ One command, read-only, no signing, ~1–2 min, deterministic on current chain
 state; **red until liquidity is seeded, green after**:
 
 ```bash
-source deploy/.env && go -C keeper run ./debug/repro-v4-liquidity -quick
+source .env && go -C keeper run ./debug/repro-v4-liquidity -quick
 ```
 
 Per pool it prints: lifetime `ModifyLiquidity`/`Swap` scan, current

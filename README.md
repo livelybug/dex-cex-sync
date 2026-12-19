@@ -38,9 +38,9 @@ cd test-pro
 ### 2. Configure Environment Variables
 Copy the example environment file and fill in your credentials:
 ```bash
-cp deploy/.env.example deploy/.env
+cp .env.example .env
 ```
-Edit `deploy/.env` with:
+Edit `.env` with:
 - `SEPOLIA_RPC_URL`: Your Sepolia provider URL (e.g., Infura/Alchemy).
 - `SEPOLIA_WS_URL`: Your Sepolia WebSocket URL (for the Keeper bot).
 - `PRIVATE_KEY`: Your deployment private key (without 0x prefix).
@@ -71,7 +71,7 @@ Open your browser and navigate to:
 
 ## Configuration
 
-### Environment Variables (deploy/.env)
+### Environment Variables (.env)
 - `SEPOLIA_RPC_URL`: HTTP endpoint for blockchain interaction.
 - `SEPOLIA_WS_URL`: WebSocket endpoint for real-time block monitoring.
 - `PRIVATE_KEY`: The key used by the Keeper bot to sign corrective transactions.
@@ -137,7 +137,7 @@ If startup scripts don't work
 #### Keeper Bot
 ```bash
 cd keeper
-source ../deploy/.env
+source ../.env
 export SEPOLIA_RPC_URL SEPOLIA_WS_URL PRIVATE_KEY
 CONFIG_PATH=../deploy/config.json SQLITE_PATH=keeper/data/keeper.db go run ./cmd/keeper
 ```
@@ -165,7 +165,7 @@ go test -tags integration ./e2e/ -run TestE2ECorrectionFullRun -v -timeout 50m
 ```
 
 Requirements:
-- `SEPOLIA_RPC_URL` and `PRIVATE_KEY` (or a populated `deploy/.env`) — the key is the keeper EOA, which signs the shock swaps; the keeper signs the corrections.
+- `SEPOLIA_RPC_URL` and `PRIVATE_KEY` (or a populated `.env`) — the key is the keeper EOA, which signs the shock swaps; the keeper signs the corrections.
 - Keeper EOA holds ≥ 0.05 ETH for gas (≥ 0.1 ETH for the full run); the test fails fast below the floor.
 - A keeper to correct the shock: the deployed one at `KEEPER_API_URL` (default the Cloudflare container) is used when healthy; if none is reachable, the harness builds and starts a local one from `deploy/config.json`. Force the local fallback with `KEEPER_API_URL=http://127.0.0.1:1`.
 

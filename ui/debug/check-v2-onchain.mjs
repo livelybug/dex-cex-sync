@@ -2,7 +2,7 @@
 import { ethers } from 'ethers'
 import { readFileSync } from 'node:fs'
 
-const env = readFileSync(new URL('../../deploy/.env', import.meta.url), 'utf8')
+const env = readFileSync(new URL('../../.env', import.meta.url), 'utf8')
 const rpcUrl = /^SEPOLIA_RPC_URL=(.*)$/m.exec(env)?.[1]?.trim().replace(/^"|"$/g, '')
 if (!rpcUrl) throw new Error('SEPOLIA_RPC_URL not found')
 

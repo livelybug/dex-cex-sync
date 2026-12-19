@@ -5,16 +5,17 @@ services:
   - type: web
     name: dex-keeper
     runtime: docker
+    repo: https://github.com/livelybug/dex-cex-sync # explicit; defaults to the repo containing render.yaml
     plan: free
     branch: main
-    autoDeployTrigger: commit # default, explicit: redeploy on every push to main
+    # autoDeployTrigger: commit # default; redeploy on every push to main (commented since it's the default)
     dockerfilePath: ./keeper/Dockerfile
     healthCheckPath: /api/keeper-status
     envVars:
       # Keeper binds :8080 (api_port in deploy/config.json); tell Render to use it.
       - key: PORT
         value: 8080
-      # Secrets: entered in the Render Dashboard on first Blueprint apply, never committed.
+      # Secrets: entered during Blueprint apply, never committed.
       - key: PRIVATE_KEY
         sync: false
       - key: SEPOLIA_RPC_URL
