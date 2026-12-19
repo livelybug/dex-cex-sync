@@ -198,12 +198,12 @@ run_deploy() {
 
     # .env configuration
     echo -e "${CYAN}[deploy]${NC} Environment configuration..."
-    if [[ -f "$REPO_ROOT/deploy/.env" ]]; then
+    if [[ -f "$REPO_ROOT/.env" ]]; then
         for var in SEPOLIA_RPC_URL SEPOLIA_WS_URL PRIVATE_KEY; do
             echo -n "  $var... "
-            if grep -qE "^${var}=.+$" "$REPO_ROOT/deploy/.env" 2>/dev/null; then
+            if grep -qE "^${var}=.+$" "$REPO_ROOT/.env" 2>/dev/null; then
                 local val
-                val=$(grep -E "^${var}=" "$REPO_ROOT/deploy/.env" | cut -d= -f2-)
+                val=$(grep -E "^${var}=" "$REPO_ROOT/.env" | cut -d= -f2-)
                 if [[ "$val" =~ ^(your_|change_me|placeholder|example) ]] || [[ ${#val} -lt 8 ]]; then
                     echo -e "${YELLOW}WARN${NC} (placeholder value)"
                 else
@@ -214,7 +214,7 @@ run_deploy() {
             fi
         done
     else
-        echo -e "  ${YELLOW}WARN${NC} (deploy/.env not found — copy from .env.example)"
+        echo -e "  ${YELLOW}WARN${NC} (.env not found — copy from .env.example)"
     fi
 
     # Dockerfiles

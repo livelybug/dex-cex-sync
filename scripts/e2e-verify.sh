@@ -4,7 +4,7 @@ set -euo pipefail
 cd /home/burt/temp/test-pro
 
 echo "=== 1. SwapRouter 合約驗證 ==="
-source deploy/.env
+source .env
 SWAP_ROUTER=$(python3 -c "import json; d=json.load(open('deploy/contracts.json')); print(d['contracts']['v4SwapRouter'])")
 echo "SwapRouter address: $SWAP_ROUTER"
 cast call "$SWAP_ROUTER" "owner()" --rpc-url "$SEPOLIA_RPC_URL"
@@ -43,8 +43,8 @@ print('V4 pool keys:', list(v4_pool.keys()) if isinstance(v4_pool, dict) else 'N
 print('swap_router:', d.get('contracts', {}).get('v4SwapRouter', 'MISSING'))
 "
 
-echo "--- deploy/.env (no KEEPER_ADDR) ---"
-grep -c "KEEPER_ADDR" deploy/.env && echo "ERROR: KEEPER_ADDR still in .env" || echo "OK: KEEPER_ADDR removed from .env"
+echo "--- .env (no KEEPER_ADDR) ---"
+grep -c "KEEPER_ADDR" .env && echo "ERROR: KEEPER_ADDR still in .env" || echo "OK: KEEPER_ADDR removed from .env"
 
 echo ""
 echo "=== 7. Keeper Address 衍生驗證 ==="
@@ -52,7 +52,7 @@ KEEPER_DERIVED=$(python3 -c "
 from eth_account import Account
 import os
 # Read PRIVATE_KEY from .env
-with open('deploy/.env') as f:
+with open('.env') as f:
     for line in f:
         if line.startswith('PRIVATE_KEY='):
             pk = line.strip().split('=', 1)[1]
@@ -63,7 +63,7 @@ with open('deploy/.env') as f:
 if [ "$KEEPER_DERIVED" = "eth_account not available, using cast" ]; then
     echo "WARNING: Could not derive keeper address locally (eth_account not installed)"
     echo "Verifying via Go code instead..."
-    source deploy/.env
+    source .env
     export CONFIG_PATH="$(pwd)/deploy/config.json" SQLITE_PATH="$(pwd)/keeper/data/keeper.db" SEPOLIA_RPC_URL SEPOLIA_WS_URL PRIVATE_KEY
     cd keeper && go run -exec "echo" ./cmd/keeper 2>&1 | head -3 || true
 else

@@ -17,10 +17,10 @@ Complete step-by-step guide to deploy and verify the full DEX stack.
 ## 1. Configure Environment
 
 ```bash
-cp deploy/.env.example deploy/.env
+cp .env.example .env
 ```
 
-Edit `deploy/.env`:
+Edit `.env`:
 
 | Variable | Description |
 |----------|-------------|
@@ -28,7 +28,7 @@ Edit `deploy/.env`:
 | `SEPOLIA_WS_URL` | WebSocket RPC |
 | `PRIVATE_KEY` | Deployer private key (no `0x`). Keeper address is derived from this key automatically. |
 
-Hardhat auto-loads env from `../deploy/.env`.
+Hardhat auto-loads env from `../.env`.
 
 ---
 
@@ -181,7 +181,7 @@ npm install
 npx wrangler deploy   # one command: builds ../keeper/Dockerfile, pushes the image, deploys the Worker
 ```
 
-First deploy only — set the three Worker secrets (values from `deploy/.env`), then hit the URL once so the container starts with them:
+First deploy only — set the three Worker secrets (values from `.env`), then hit the URL once so the container starts with them:
 
 ```bash
 printf '%s' "$PRIVATE_KEY"      | npx wrangler secret put PRIVATE_KEY
@@ -206,7 +206,7 @@ Managing the deployed container — `deploy/cloudflare-keeper.sh`:
 | `./deploy/cloudflare-keeper.sh start` | Wake the container (any request auto-starts it) and wait until the keeper answers |
 | `./deploy/cloudflare-keeper.sh restart` | stop + start |
 
-`stop` authenticates with the `ADMIN_TOKEN` Worker secret, read from `deploy/.env` (or the `ADMIN_TOKEN` environment variable); set it once with `openssl rand -hex 32` and `wrangler secret put ADMIN_TOKEN`. `status` needs `npx wrangler login`. Stop/start needs no Docker or image rebuild, but every stop→start cycle resets SQLite history (ephemeral disk, see above); Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15). Note: Durable Objects keep running old class code until restarted, so a shim code change only takes effect after a container restart (stop, then start).
+`stop` authenticates with the `ADMIN_TOKEN` Worker secret, read from `.env` (or the `ADMIN_TOKEN` environment variable); set it once with `openssl rand -hex 32` and `wrangler secret put ADMIN_TOKEN`. `status` needs `npx wrangler login`. Stop/start needs no Docker or image rebuild, but every stop→start cycle resets SQLite history (ephemeral disk, see above); Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15). Note: Durable Objects keep running old class code until restarted, so a shim code change only takes effect after a container restart (stop, then start).
 
 ---
 
@@ -387,7 +387,7 @@ npm install
 npx wrangler deploy   # one command: builds ../keeper/Dockerfile, pushes the image, deploys the Worker
 ```
 
-First deploy only — set the three Worker secrets (values from `deploy/.env`), then hit the URL once so the container starts with them:
+First deploy only — set the three Worker secrets (values from `.env`), then hit the URL once so the container starts with them:
 
 ```bash
 printf '%s' "$PRIVATE_KEY"      | npx wrangler secret put PRIVATE_KEY
@@ -412,13 +412,13 @@ Managing the deployed container — `deploy/cloudflare-keeper.sh`:
 | `./deploy/cloudflare-keeper.sh start` | Wake the container (any request auto-starts it) and wait until the keeper answers |
 | `./deploy/cloudflare-keeper.sh restart` | stop + start |
 
-`stop` authenticates with the `ADMIN_TOKEN` Worker secret, read from `deploy/.env` (or the `ADMIN_TOKEN` environment variable); set it once with `openssl rand -hex 32` and `wrangler secret put ADMIN_TOKEN`. `status` needs `npx wrangler login`. Stop/start needs no Docker or image rebuild, but every stop→start cycle resets SQLite history (ephemeral disk, see above); Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15). Note: Durable Objects keep running old class code until restarted, so a shim code change only takes effect after a container restart (stop, then start).
+`stop` authenticates with the `ADMIN_TOKEN` Worker secret, read from `.env` (or the `ADMIN_TOKEN` environment variable); set it once with `openssl rand -hex 32` and `wrangler secret put ADMIN_TOKEN`. `status` needs `npx wrangler login`. Stop/start needs no Docker or image rebuild, but every stop→start cycle resets SQLite history (ephemeral disk, see above); Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15). Note: Durable Objects keep running old class code until restarted, so a shim code change only takes effect after a container restart (stop, then start).
 
-Rotating `ADMIN_TOKEN` — Cloudflare secrets are write-only (the dashboard/API never shows them back), so `deploy/.env` is the only readable copy:
+Rotating `ADMIN_TOKEN` — Cloudflare secrets are write-only (the dashboard/API never shows them back), so `.env` is the only readable copy:
 
 ```bash
 openssl rand -hex 32                          # new token
-# 1. replace the ADMIN_TOKEN= line in deploy/.env with it
+# 1. replace the ADMIN_TOKEN= line in .env with it
 # 2. update the Worker secret:
 cd cloudflare && npx wrangler secret put ADMIN_TOKEN   # paste when prompted
 ```
@@ -477,7 +477,7 @@ So the full recovery runbook after resubscribing is:
 ```bash
 colima start --vz-rosetta        # Docker daemon (wrangler builds the keeper image locally)
 cd cloudflare && npx wrangler deploy
-npx wrangler secret list         # confirm the 4 secrets; re-set any missing from deploy/.env
+npx wrangler secret list         # confirm the 4 secrets; re-set any missing from .env
 ./deploy/cloudflare-keeper.sh start   # or just curl the keeper-status URL
 ```
 

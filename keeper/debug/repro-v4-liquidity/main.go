@@ -11,7 +11,7 @@
 //   - a 1-unit quote in both directions, with the revert selector decoded
 //
 // Read-only (eth_getLogs / extsload / eth_call); nothing is signed.
-// Run from keeper/: source ../deploy/.env && go run ./debug/repro-v4-liquidity
+// Run from keeper/: source ../.env && go run ./debug/repro-v4-liquidity
 package main
 
 import (

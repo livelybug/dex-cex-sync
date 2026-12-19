@@ -223,7 +223,7 @@ revert，不损失资金）。v3 侧已实证无误（`repro-spl` 实网 gas est
 
 ```bash
 cd keeper
-set -a && source ../deploy/.env && set +a
+set -a && source ../.env && set +a
 
 # SPL 回路（红/绿判定，v3 实证）
 go run ./debug/repro-spl -limit current

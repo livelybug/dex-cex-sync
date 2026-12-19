@@ -199,7 +199,7 @@ verify_docker() {
     check_file "A2 keeper/Dockerfile"                   "$KEEPER_PATH/Dockerfile"
     check_file "A3 ui/Dockerfile"                       "$UI_PATH/Dockerfile"
     check_file "A4 ui/nginx.conf"                       "$UI_PATH/nginx.conf"
-    check_file "A5 deploy/.env.example"                 "$DEPLOY_PATH/.env.example"
+    check_file "A5 .env.example"                 "$DEPLOY_PATH/.env.example"
 }
 
 # ---- Section B: Contracts ----

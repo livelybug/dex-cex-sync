@@ -12,7 +12,7 @@
 // Exit 1 (red):   estimate reverts with SPL — the reported symptom.
 // Exit 2:         any other failure (config, RPC, etc).
 //
-// Run from keeper/: source ../deploy/.env && go run ./debug/repro-spl
+// Run from keeper/: source ../.env && go run ./debug/repro-spl
 // -limit current   (default) use maxSqrtRatioMinusOne() as shipped: 2^160-2
 // -limit v3max1    use Uniswap V3 TickMath.MAX_SQRT_RATIO-1
 // -limit <decimal> use an explicit value, e.g. -limit 1461501637330902918203684832716283019655932542974
@@ -75,7 +75,7 @@ func main() {
 	router := common.HexToAddress(cfg.UniswapV3.SwapRouter)
 	from := common.HexToAddress(os.Getenv("KEEPER_ADDR"))
 	if from == (common.Address{}) {
-		must(fmt.Errorf("KEEPER_ADDR not set (source deploy/.env)"), "from address")
+		must(fmt.Errorf("KEEPER_ADDR not set (source .env)"), "from address")
 	}
 
 	v3 := chain.NewV3Client(rpc, common.HexToAddress(cfg.UniswapV3.Factory), common.HexToAddress(cfg.UniswapV3.QuoterV2), router)

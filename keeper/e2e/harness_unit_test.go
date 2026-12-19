@@ -10,7 +10,7 @@ import (
 )
 
 func TestParseEnvFile(t *testing.T) {
-	content := "# deploy/.env\n" +
+	content := "# .env\n" +
 		"SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com\n" +
 		"\n" +
 		"SEPOLIA_WS_URL=wss://ethereum-sepolia-rpc.publicnode.com\n" +

@@ -98,7 +98,7 @@ Correct addresses (verified on-chain, sourced from Uniswap docs):
 - v4 Quoter:   `0x61b3f2011a92d183c7dbadbda940a7555ccf9227`
 
 Repro harness: `keeper/debug/repro-corrections/` — `go run ./debug/repro-corrections`
-from `keeper/` with `../deploy/.env` sourced; quoter overrides via
+from `keeper/` with `../.env` sourced; quoter overrides via
 `REPRO_V3_QUOTER` / `REPRO_V4_QUOTER`; deterministic buy/sell proof via
 `go test ./debug/repro-corrections -run 'TestRepro_Buy|TestControl' -v`.
 
@@ -117,7 +117,7 @@ directions; at diagnosis time it mirrored the keeper's flip — the fix below
 removes the flip from both the keeper and the harness):
 
 ```bash
-cd keeper && set -a && source ../deploy/.env && set +a && go run ./debug/repro-corrections
+cd keeper && set -a && source ../.env && set +a && go run ./debug/repro-corrections
 # → v4 eth_btc: SearchOptimalAmount FAILED: … (0 of 20 quotes failed) → VERDICT: RED
 ```
 
