@@ -1,6 +1,6 @@
 FROM golang:1.22-alpine AS builder
 
-ENV GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=https://proxy.golang.org,direct
 ENV CGO_ENABLED=0
 
 WORKDIR /app
