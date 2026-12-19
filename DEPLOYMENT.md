@@ -425,6 +425,10 @@ cd cloudflare && npx wrangler secret put ADMIN_TOKEN   # paste when prompted
 
 The live Durable Object pins the Worker version — and its secrets — that it started with, so the new token only takes effect after a container restart (`./deploy/cloudflare-keeper.sh restart`); until then the old token still works.
 
+### Auto Deploy
+* No: the only GitHub workflow (.github/workflows/verify.yml) builds and tests; it
+ never runs wrangler deploy.
+
 ---
 
 ## 12. Deploy UI to Cloudflare (Workers static assets)
@@ -457,6 +461,9 @@ Manual redeploy — `deploy/cloudflare-ui.sh`:
 
 Builds `ui/` with `VITE_KEEPER_API_URL` baked in, deploys via `npx wrangler deploy` (`ui/wrangler.jsonc`, static assets only), then verifies the served bundle — keeper URL present, no `localhost:8080` fallback — retrying up to 30 s while the fresh version propagates (a new version can 404 briefly at the edge). Needs `npx wrangler login`; no Docker (no image build, unlike the keeper §11). Pushes to `main` normally redeploy via the Git-connected build — the script is the escape hatch.
 
+### Auto Deploy
+* Yes. The UI Worker (dex-cex-sync) was made through the dashboard's Git-connected flow.
+  Every push to main makes Cloudflare pull the repo and run npm run build on ui/.
 ---
 
 ## 13 Re-deploy to Cloudflare after Unscribe
