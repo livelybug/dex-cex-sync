@@ -35,7 +35,7 @@ import (
 	"dex-cex-sync/keeper/internal/monitor"
 )
 
-// parseEnvFile parses deploy/.env's KEY=VALUE format; comments (#) and lines
+// parseEnvFile parses .env's KEY=VALUE format; comments (#) and lines
 // without '=' are ignored.
 func parseEnvFile(content string) map[string]string {
 	out := make(map[string]string)
@@ -173,7 +173,7 @@ func repoRootDir() string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(thisFile))) // e2e/ → keeper/ → repo
 }
 
-// envOrDotEnv reads an env var, falling back to deploy/.env (the same file
+// envOrDotEnv reads an env var, falling back to .env (the same file
 // scripts/start-local.sh sources).
 func envOrDotEnv(key string) string {
 	if v := os.Getenv(key); v != "" {
@@ -195,10 +195,10 @@ func newHarness(t testingT) *harness {
 	rpcURL := envOrDotEnv("SEPOLIA_RPC_URL")
 	pkHex := envOrDotEnv("PRIVATE_KEY")
 	if rpcURL == "" || pkHex == "" {
-		t.Skipf("SEPOLIA_RPC_URL and PRIVATE_KEY are required (env or deploy/.env); skipping live E2E")
+		t.Skipf("SEPOLIA_RPC_URL and PRIVATE_KEY are required (env or .env); skipping live E2E")
 	}
 	// config.Load overrides from os.Environ only, so export the .env
-	// fallbacks the way start-local.sh's `source deploy/.env` would.
+	// fallbacks the way start-local.sh's `source .env` would.
 	if os.Getenv("SEPOLIA_RPC_URL") == "" {
 		os.Setenv("SEPOLIA_RPC_URL", rpcURL)
 	}

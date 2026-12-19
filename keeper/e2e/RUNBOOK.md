@@ -53,7 +53,7 @@ Environment:
 
 | Variable | Required | Notes |
 |---|---|---|
-| `SEPOLIA_RPC_URL` | yes | or present in `deploy/.env` (read as fallback, like `scripts/start-local.sh`) |
+| `SEPOLIA_RPC_URL` | yes | or present in `.env` (read as fallback, like `scripts/start-local.sh`) |
 | `PRIVATE_KEY` | yes | the keeper EOA — it is also the manipulator |
 | `KEEPER_API_URL` | no | default `https://dex-keeper.livelybug.workers.dev` |
 | `SEPOLIA_WS_URL` | no | only needed when a **local** keeper is started; derived from the RPC URL if unset |

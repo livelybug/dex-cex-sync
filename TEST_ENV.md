@@ -12,7 +12,7 @@
 
 ## 1. 确认配置文件
 
-根据`deploy/.env.example` 填
+根据`.env.example` 填
 ```
 
 KEEPER_ADDR 已不再需要——Keeper 地址由 `PRIVATE_KEY` 推导（DEPLOYMENT.md §6）。

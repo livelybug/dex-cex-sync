@@ -5,7 +5,7 @@
 // the pool back within ±1% of Binance inside a 5N-block window (N = the
 // pool's check_interval override in deploy/config.json).
 //
-// Env gates: SEPOLIA_RPC_URL and PRIVATE_KEY (env or deploy/.env) select the
+// Env gates: SEPOLIA_RPC_URL and PRIVATE_KEY (env or .env) select the
 // manipulator/keeper EOA; KEEPER_API_URL (default: the Cloudflare
 // container) selects the keeper to test against — when that keeper is not
 // usable the harness starts one locally from this checkout.

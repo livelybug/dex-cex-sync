@@ -103,7 +103,7 @@ jobs:
       - name: Verify deploy structure
         run: |
           test -f deploy/docker-compose.yml || { echo "FAIL: docker-compose.yml missing"; exit 1; }
-          test -f deploy/.env.example || { echo "FAIL: .env.example missing"; exit 1; }
+          test -f .env.example || { echo "FAIL: .env.example missing"; exit 1; }
           test -f keeper/Dockerfile || { echo "FAIL: keeper/Dockerfile missing"; exit 1; }
           test -f ui/Dockerfile || { echo "FAIL: ui/Dockerfile missing"; exit 1; }
           test -f ui/nginx.conf || { echo "FAIL: ui/nginx.conf missing"; exit 1; }

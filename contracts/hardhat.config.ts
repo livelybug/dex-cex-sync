@@ -2,7 +2,7 @@ import { HardhatUserConfig } from "hardhat/config";
 import "@nomicfoundation/hardhat-toolbox";
 import { config as dotenvConfig } from "dotenv";
 
-dotenvConfig({ path: "../deploy/.env" });
+dotenvConfig({ path: "../.env" });
 
 const config: HardhatUserConfig = {
   solidity: {
