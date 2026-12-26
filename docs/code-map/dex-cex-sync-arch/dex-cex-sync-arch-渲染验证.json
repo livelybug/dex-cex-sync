@@ -1,0 +1,67 @@
+{
+  "success": true,
+  "input": "/home/burt/p2/src/quant/dex-cex-sync/docs/code-map/dex-cex-sync-arch/dex-cex-sync-arch.html",
+  "tabs": [
+    "over",
+    "seq",
+    "flow"
+  ],
+  "viewport": {
+    "width": 1920,
+    "height": 1200
+  },
+  "checks": [
+    "mermaid-real-render",
+    "welcome-dismissed",
+    "panels-populated",
+    "tab-switching",
+    "three-panel-linkage",
+    "scroll-follow-redraw",
+    "doc-filter",
+    "tree-search",
+    "tour-walk",
+    "offline-and-no-errors",
+    "svg-export"
+  ],
+  "files": [
+    "dex-cex-sync-arch-联动预览.png",
+    "dex-cex-sync-arch-over.svg",
+    "dex-cex-sync-arch-seq.svg",
+    "dex-cex-sync-arch-flow.svg",
+    "dex-cex-sync-arch-全景.png"
+  ],
+  "svgSizes": [
+    {
+      "tab": "over",
+      "w": 1062,
+      "h": 1039
+    },
+    {
+      "tab": "seq",
+      "w": 0,
+      "h": 0
+    },
+    {
+      "tab": "flow",
+      "w": 0,
+      "h": 0
+    }
+  ],
+  "counts": {
+    "tree": 70,
+    "docs": 20,
+    "rail": 10
+  },
+  "linkage": {
+    "node": true,
+    "wires": 2,
+    "doc": true
+  },
+  "scrollFollow": {
+    "docs": true,
+    "tree": true
+  },
+  "tourStops": 10,
+  "externalRequests": [],
+  "runtimeErrors": []
+}

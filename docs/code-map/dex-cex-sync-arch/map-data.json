@@ -1,0 +1,881 @@
+{
+  "meta": {
+    "title": "dex-cex-sync 代码地图 · 合约 + Keeper 架构总览",
+    "h1": "dex-cex-sync 架构总览",
+    "subtitle": "基线 <b>main</b> @ <b>4d549c4</b> · 2026-12-25 · Sepolia DEX 价格同步：Solidity 合约 + Go Keeper · <i>绿=核心</i> / 橙=入口与适配 / 蓝=外部系统 / 灰=配置与辅助",
+    "stats": [
+      {
+        "num": "7",
+        "lbl": "Solidity 合约"
+      },
+      {
+        "num": "9",
+        "lbl": "keeper 内部包",
+        "amber": true
+      },
+      {
+        "num": "5001",
+        "lbl": "Go 源码行"
+      }
+    ],
+    "project": "dex-cex-sync",
+    "docCap": "模块说明 · 职责 / 关键类 / 容易忽略的点",
+    "slug": "dex-cex-sync-arch",
+    "welcomeSub": "基线 <b>main @ 4d549c4</b> · 2026-12-25 · contracts + keeper 架构总览",
+    "welcomeItems": [
+      {
+        "icon": "🧭",
+        "html": "点上方<b>「跟流程走一遍」</b>导航条，10 站走完 部署 → 装配 → 检查 → 修正 → 读取 的生命周期"
+      },
+      {
+        "icon": "🎨",
+        "html": "徽标即分层：<b>绿=核心合约与修正引擎</b> · 橙=入口与适配层 · 灰=配置/测试/辅助（右栏卡沿用引擎四色）"
+      },
+      {
+        "icon": "🔗",
+        "html": "树 / 图 / 右侧说明卡<b>三方点击联动</b>；左树支持搜索，按住拖拽平移、滚轮缩放"
+      }
+    ]
+  },
+  "tabs": [
+    "over",
+    "seq",
+    "flow"
+  ],
+  "over": "flowchart LR\n    classDef newc fill:#e6f6ec,stroke:#17a45f,stroke-width:2px,color:#0b5c3a\n    classDef oldc fill:#f1f3f6,stroke:#9aa3af,stroke-width:1.2px,stroke-dasharray:5 3,color:#5a6068\n    classDef warnc fill:#fff4e0,stroke:#e6a23c,stroke-width:1.6px,color:#7a4101\n    classDef extc fill:#eaf1fe,stroke:#3574f0,stroke-width:1.6px,color:#1c3257\n    classDef errc fill:#fdecec,stroke:#e5484d,stroke-width:1.8px,color:#b3232a\n\n    subgraph CORE[\"⛓️ contracts/contracts · 链上合约（Solidity 0.8.24）\"]\n        direction TB\n        TOKENS[\"BTCBeta / USDTBeta / ETHBeta<br/>ERC20 + onlyOwner mint + burn\"]\n        V4BASE[\"V4RouterBase «abstract»<br/>owner · _settleCurrency · recoverTokens\"]\n        V4INIT[\"V4Initializer<br/>unlockCallback → PoolManager.initialize\"]\n        V4LIQ[\"V4LiquidityRouter<br/>modifyLiquidity（salt=0，无 Position NFT）\"]\n        V4SWAP[\"V4SwapRouter<br/>executeSwap（负 amountSpecified = exact-input）\"]\n    end\n\n    subgraph SCRIPTS[\"📜 contracts/scripts · Hardhat 部署与救援脚本\"]\n        direction TB\n        DEPLOY[\"deploy.ts / deploy-pools.ts / deploy-v4.ts<br/>代币 → V2/V3/V4 建池（按 Binance 价初始化）\"]\n        SEED[\"seed-v4-liquidity.ts<br/>deploy-v4-liquidity-router.ts / deploy-v4-swap-router.ts\"]\n        RESCUE[\"rescue-v3-btc-usdt.ts / rescue-v4-pools.ts<br/>#63 全区间补种 · #64 报价器饱和兜底\"]\n        EXPORT[\"export-config.ts / export-keeper-config.ts<br/>写 deploy/contracts.json + config.json\"]\n    end\n\n    subgraph KEEPER[\"🐹 keeper · Go 1.22 后端（cmd + internal）\"]\n        direction TB\n        MAIN[\"cmd/keeper/main.go<br/>装配 · deriveV4PoolID · 3 goroutines\"]\n        CONFIG[\"internal/config · config.Load<br/>JSON + env 覆盖 + contracts.json 合并\"]\n        KEEPERC[\"internal/keeper · Keeper.Run<br/>buildPoolEntries · processBlock · tickDuePools<br/>阈值 ±1% · in-flight 守卫\"]\n        MONITOR[\"internal/monitor<br/>CalculateDeviation · DerivedPrice<br/>WriteSnapshots · WSClient\"]\n        EXEC[\"internal/executor<br/>DetermineDirection · SearchOptimalAmount<br/>SubmitLoop · waitForReceipt\"]\n        CHAIN[\"internal/chain · ChainClient<br/>V2Client / V3Client / V4Client<br/>GetPoolPrice · QuoteSwap · ExecuteSwap\"]\n        BINANCE[\"internal/binance · binance.Client.FetchPrice<br/>GET /api/v3/ticker/price\"]\n        DB[\"internal/db · db.Store<br/>price_snapshots · correction_logs · swap_events\"]\n        API[\"internal/api · api.API / api.Handler<br/>/api/keeper-status · /api/price-history<br/>/api/corrections · /api/balances · /api/transactions\"]\n        EVENTS[\"internal/events · events.Scanner<br/>V2 Swap 增量扫描 ScanRange\"]\n    end\n\n    subgraph EXT[\"🌐 外部系统 · 配置与辅助\"]\n        direction TB\n        UNI[(\"Uniswap Sepolia<br/>V2 Router/Factory · V3 SwapRouter/QuoterV2<br/>V4 PoolManager/Quoter（草案版）\")]\n        BINEXT[(\"Binance REST API<br/>api.binance.com\")]\n        RPC[(\"Sepolia RPC / WS<br/>chainId 11155111\")]\n        UI[(\"React UI（辅助）<br/>轮询 4 个 GET 端点\")]\n        CONF[\"deploy/contracts.json + deploy/config.json\"]\n        DOCKER[\"deploy/docker-compose.yml<br/>keeper + ui 容器编排\"]\n        TESTS[\"测试<br/>contracts/test/*.t.sol · keeper *_test.go\"]\n    end\n\n    DEPLOY --> TOKENS\n    DEPLOY --> V4INIT\n    SEED --> V4LIQ\n    SEED --> V4SWAP\n    RESCUE --> V4LIQ\n    RESCUE --> V4SWAP\n    EXPORT --> CONF\n    DOCKER -. 挂载 .-> CONF\n    CONF -. 配置驱动 .-> CONFIG\n    V4LIQ --> V4BASE\n    V4SWAP --> V4BASE\n    TOKENS --> UNI\n    V4INIT --> UNI\n    V4LIQ --> UNI\n    V4SWAP --> UNI\n    MAIN --> CONFIG\n    MAIN --> DB\n    MAIN --> CHAIN\n    MAIN --> MONITOR\n    MAIN --> KEEPERC\n    MAIN --> API\n    KEEPERC --> MONITOR\n    KEEPERC --> EXEC\n    KEEPERC --> BINANCE\n    KEEPERC --> CHAIN\n    KEEPERC --> EVENTS\n    KEEPERC --> DB\n    EXEC --> CHAIN\n    EXEC --> DB\n    MONITOR --> DB\n    MONITOR --> RPC\n    EVENTS --> DB\n    EVENTS --> RPC\n    API --> DB\n    API --> RPC\n    BINANCE --> BINEXT\n    CHAIN --> UNI\n    CHAIN --> V4SWAP\n    CHAIN --> RPC\n    UI --> API\n    TESTS -. 验证 .-> KEEPERC\n\n    class TOKENS,V4BASE,V4INIT,V4LIQ,V4SWAP,KEEPERC,MONITOR,EXEC newc\n    class DEPLOY,SEED,RESCUE,EXPORT,MAIN,CONFIG,CHAIN,BINANCE,DB,API,EVENTS warnc\n    class UNI,BINEXT,RPC extc\n    class UI,CONF,DOCKER,TESTS oldc",
+  "seq": "sequenceDiagram\n    autonumber\n    participant WS as WSClient<br/>newHeads 🆕\n    participant K as Keeper.Run<br/>processBlock 🆕\n    participant BIN as binance.Client<br/>FetchPrice 🆕\n    participant BN as Binance REST<br/>api.binance.com\n    participant CH as chain.V4Client/V3Client<br/>QuoteSwap 🆕\n    participant MON as monitor<br/>CalculateDeviation 🆕\n    participant EX as executor<br/>SearchOptimalAmount 🆕\n    participant SUB as SubmitLoop<br/>processTask 🆕\n    participant DB as db.Store<br/>InsertCorrectionLog 🆕\n    participant API as api.Handler<br/>/api/keeper-status 🆕\n\n    Note over WS,K: ① newHeads 到达 → 到期池判定（tickDuePools）\n    WS-->>K: BlockHeader(number)\n    K->>K: tickDuePools()：计数器 ≥ 池子间隔（默认 2）？\n    opt 有池子到期\n        K->>BIN: FetchPrice(\"BTCUSDT\") / (\"ETHUSDT\")\n        BIN->>BN: GET /api/v3/ticker/price?symbol=...\n        BN-->>BIN: symbol=BTCUSDT, price=\"...\"\n        BIN-->>K: 参考价（ETHBTC 尽力而为）\n        K->>CH: GetPoolPrice(ctx, poolAddress)\n        CH->>CH: eth_call Sepolia RPC（V3 slot0 / V4 extsload）\n        CH-->>K: PoolPrice（Price0Per1 / Price1Per0）\n        Note over K,MON: eth_btc 派生参考价：DerivedPrice(ETHUSDT, BTCUSDT)\n        K->>MON: CalculateDeviation(chainPrice, refPrice)\n        MON-->>K: deviation = (chain - binance) / binance\n        alt 偏差在 ±1% 以内（IsOverThreshold = false）\n            K->>MON: WriteSnapshots(...)\n            MON->>DB: InsertPriceSnapshot\n        else 偏差 ≥ 1% → 触发修正\n            K->>K: IsInFlight(addr)？是则跳过\n            K->>EX: DetermineDirection(deviation, base, quote)\n            EX-->>K: tokenIn + isSellBase（dev ≥ 0 卖 base）\n            K->>CH: GetReserves → poolDepthLimit（10% 储备上限）\n            K->>EX: SearchOptimalAmount(quoter, tokenIn, reserveLimit)\n            loop 阶梯 1e12 倍增 → refineBetween 二分 ≤ 48 步\n                EX->>CH: QuoteSwap(pool, tokenIn, amountIn)\n                CH->>CH: Quoter quote（V3 QuoterV2 / V4 Quoter）\n                CH-->>EX: SwapQuote（MarginalPriceOutPerIn 非空才可接受）\n            end\n            EX-->>K: SearchResult(AmountIn, Quote)（偏差 ≤ 1%）\n            K->>SUB: Submit(CorrectionTask) —— 先标 in-flight\n            SUB->>CH: ExecuteSwap(pool, tokenIn, amountIn, minAmountOut)\n            CH->>CH: 广播 tx → V4SwapRouter / V3 SwapRouter\n            CH-->>SUB: *types.Transaction\n            loop waitForReceipt：2s 轮询，最长 3m\n                SUB->>SUB: TransactionReceipt(txHash)（NotFound 继续等）\n            end\n            SUB->>DB: InsertCorrectionLog(success = receipt.Status == 1)\n            SUB->>SUB: clearInFlight(addr)\n        end\n    end\n    Note over API,DB: ② 读取链路：React UI 轮询 api.Handler，API 从 SQLite 聚合\n    API->>DB: GetLatestPriceSnapshots / QueryPriceHistory / QueryCorrectionLogs\n    DB-->>API: 行数据\n    Note over API: /api/keeper-status · price-history · transactions · corrections · balances → JSON（CORS: *）",
+  "flow": "flowchart TB\n    classDef newc fill:#e6f6ec,stroke:#17a45f,stroke-width:2px,color:#0b5c3a\n    classDef oldc fill:#f1f3f6,stroke:#9aa3af,stroke-width:1.2px,stroke-dasharray:5 3,color:#5a6068\n    classDef warnc fill:#fff4e0,stroke:#e6a23c,stroke-width:1.6px,color:#7a4101\n    classDef extc fill:#eaf1fe,stroke:#3574f0,stroke-width:1.6px,color:#1c3257\n    classDef errc fill:#fdecec,stroke:#e5484d,stroke-width:1.8px,color:#b3232a\n\n    subgraph PHASE1[\"① 每区块检查（Keeper.Run → processBlock）\"]\n        direction TB\n        HEAD[\"WSClient 推送 newHeads<br/>Keeper.Run 收到 BlockHeader\"]\n        DUE{\"tickDuePools()<br/>池子计数器 ≥ 检查间隔？\"}\n        QUIET[\"安静区块：直接返回<br/>不查 Binance · 不写快照\"]\n        V2Q{\"本期有 V2 池到期？\"}\n        SCAN[\"events.Scanner.ScanRange<br/>补扫 ≤ 500 块 → InsertSwapEvent\"]\n        BP[\"binance.Client.FetchPrice<br/>BTCUSDT + ETHUSDT（ETHBTC 尽力）\"]\n        PP[\"GetPoolPrice → chainPrice<br/>V3 slot0 / V4 extsload / V2 reserves\"]\n        REF[\"参考价：DerivedPrice(ETHUSDT, BTCUSDT)<br/>或 Binance 直连价\"]\n        DEV[\"CalculateDeviation = (chain - ref) / ref\"]\n        TH{\"IsOverThreshold<br/>|dev| ≥ 1%？\"}\n        SNAP[\"WriteSnapshots<br/>InsertPriceSnapshot（只记录）\"]\n    end\n\n    subgraph PHASE2[\"② 修正量搜索（executor）\"]\n        direction TB\n        INFLIGHT{\"IsInFlight(addr)？\"}\n        SKIP[\"跳过本池<br/>等待上一笔收据\"]\n        DIR[\"DetermineDirection<br/>dev ≥ 0 → sell_base；否则 buy_base\"]\n        CAP[\"GetReserves → poolDepthLimit<br/>最多 10% 输入侧储备\"]\n        SEARCH[\"SearchOptimalAmount<br/>阶梯：1e12 起倍增，末级必探 cap<br/>refineBetween 二分 ≤ 48 步 · 容差 0.05%\"]\n        PROBE[\"QuoteSwap → SwapQuote<br/>MarginalPriceOutPerIn 非空<br/>且 |dev| ≤ 1% 才接受\"]\n        NOFIT[\"日志：landed outside window<br/>不提交交易\"]\n        LIMIT[\"limit.go · CalculateSqrtPriceLimitX96<br/>已实现但未接线（靠 minAmountOut 防滑点）\"]\n        TASK[\"CorrectionTask<br/>→ SubmitLoop.Submit（先标 in-flight）\"]\n    end\n\n    subgraph PHASE3[\"③ 执行与落账（chain / db）\"]\n        direction TB\n        APPROVE[\"启动期 ApproveTokens(MaxUint256)<br/>transactor.sendTransaction ≥ 1 gwei\"]\n        EXEC[\"processTask → ExecuteSwap<br/>V4SwapRouter（负 amount=exact-in）<br/>/ V3 SwapRouter.exactInputSingle\"]\n        RECEIPT[\"waitForReceipt<br/>2s 轮询 · 单次 10s · 最长 3m\"]\n        OK{\"receipt.Status == 1？\"}\n        LOGOK[\"InsertCorrectionLog<br/>success = true\"]\n        LOGFAIL[\"InsertCorrectionLog<br/>success = false（revert / 超时）\"]\n        CLEAR[\"clearInFlight（defer）\"]\n        ERRC[\"broadcast 前错误 → SubmitLoop.Errors()<br/>Keeper.Run 致命退出\"]\n    end\n\n    HEAD --> DUE\n    DUE -->|\"否\"| QUIET\n    DUE -->|\"是\"| V2Q\n    V2Q -->|\"是\"| SCAN\n    V2Q -->|\"否\"| BP\n    SCAN --> BP\n    BP --> PP --> REF --> DEV --> TH\n    TH -->|\"否：±1% 以内\"| SNAP\n    TH -->|\"是：触发修正\"| INFLIGHT\n    INFLIGHT -->|\"是\"| SKIP\n    INFLIGHT -->|\"否\"| DIR --> CAP --> SEARCH\n    SEARCH --> PROBE\n    PROBE -->|\"找到窗口内 amount\"| TASK\n    PROBE -->|\"无解 / 报价全失败\"| NOFIT\n    LIMIT -. 未接线 .-> CAP\n    TASK --> EXEC\n    APPROVE -. 启动时一次性 .-> EXEC\n    EXEC -->|\"broadcast 失败\"| ERRC\n    EXEC --> RECEIPT --> OK\n    OK -->|\"status 1\"| LOGOK --> CLEAR\n    OK -->|\"status 0 / 超时\"| LOGFAIL --> CLEAR\n\n    class HEAD,DUE,V2Q,TH,INFLIGHT,DIR,CAP,SEARCH,PROBE,TASK,EXEC,RECEIPT,OK,LOGOK,CLEAR newc\n    class QUIET,SCAN,BP,PP,REF,DEV,SNAP,LIMIT,APPROVE,LOGFAIL,SKIP warnc\n    class NOFIT,ERRC errc",
+  "tree": [
+    {
+      "t": "module",
+      "n": "dex-cex-sync",
+      "children": [
+        {
+          "t": "pkg",
+          "n": "contracts/ · Solidity + Hardhat",
+          "children": [
+            {
+              "t": "pkg",
+              "n": "contracts/contracts",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "BTCBeta / USDTBeta / ETHBeta",
+                  "b": "new",
+                  "doc": "tokens",
+                  "kw": [
+                    "BTCBeta"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "V4RouterBase «abstract»",
+                  "b": "new",
+                  "doc": "v4base",
+                  "kw": [
+                    "V4RouterBase"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "V4Initializer",
+                  "b": "new",
+                  "doc": "v4init",
+                  "kw": [
+                    "V4Initializer"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "V4LiquidityRouter",
+                  "b": "new",
+                  "doc": "v4liq",
+                  "kw": [
+                    "V4LiquidityRouter"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "V4SwapRouter",
+                  "b": "new",
+                  "doc": "v4swap",
+                  "kw": [
+                    "V4SwapRouter"
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "contracts/scripts",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "deploy.ts / deploy-pools.ts / deploy-v4.ts",
+                  "b": "mod",
+                  "doc": "deploy",
+                  "kw": [
+                    "deploy.ts",
+                    "deploy-pools.ts",
+                    "deploy-v4.ts"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "seed-v4-liquidity.ts / deploy-v4-*-router.ts",
+                  "b": "mod",
+                  "doc": "deploy",
+                  "kw": [
+                    "seed-v4-liquidity.ts",
+                    "deploy-v4-liquidity-router.ts",
+                    "deploy-v4-swap-router.ts"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "rescue-v3-btc-usdt.ts / rescue-v4-pools.ts",
+                  "b": "mod",
+                  "doc": "rescue",
+                  "kw": [
+                    "rescue-v3-btc-usdt.ts",
+                    "rescue-v4-pools.ts"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "export-config.ts / export-keeper-config.ts",
+                  "b": "mod",
+                  "doc": "deploycfg",
+                  "kw": [
+                    "export-config.ts",
+                    "export-keeper-config.ts"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "pkg",
+          "n": "keeper/ · Go 1.22 后端",
+          "children": [
+            {
+              "t": "pkg",
+              "n": "cmd/keeper",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "main.go",
+                  "b": "mod",
+                  "doc": "main",
+                  "kw": [
+                    "cmd/keeper/main.go"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "main()：装配 + 启动 3 个 goroutine",
+                      "b": "mod",
+                      "doc": "main",
+                      "kw": [
+                        "cmd/keeper/main.go"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "deriveV4PoolID()：PoolKey → 低 160 位地址",
+                      "b": "mod",
+                      "doc": "main",
+                      "kw": [
+                        "deriveV4PoolID"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/keeper",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "Keeper",
+                  "b": "new",
+                  "doc": "keeper",
+                  "kw": [
+                    "Keeper.Run"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "Run()：启动检查 + select 主循环",
+                      "b": "new",
+                      "doc": "keeper",
+                      "kw": [
+                        "Keeper.Run"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "processBlock()：到期池 → 偏差 → 修正",
+                      "b": "new",
+                      "doc": "keeper",
+                      "kw": [
+                        "processBlock"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "tickDuePools()：每池检查间隔计数",
+                      "b": "new",
+                      "doc": "keeper",
+                      "kw": [
+                        "tickDuePools"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "buildPoolEntries()：5 个受监控池",
+                      "b": "new",
+                      "doc": "keeper",
+                      "kw": [
+                        "buildPoolEntries"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/monitor",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "monitor · 偏差 / 派生 / 快照",
+                  "b": "new",
+                  "doc": "monitor",
+                  "kw": [
+                    "CalculateDeviation"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "CalculateDeviation() / IsOverThreshold()",
+                      "b": "new",
+                      "doc": "monitor",
+                      "kw": [
+                        "CalculateDeviation",
+                        "IsOverThreshold"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "DerivedPrice()：ETH/BTC 派生参考价",
+                      "b": "new",
+                      "doc": "monitor",
+                      "kw": [
+                        "DerivedPrice"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "WriteSnapshots()：每池快照入库",
+                      "b": "new",
+                      "doc": "monitor",
+                      "kw": [
+                        "WriteSnapshots"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "WSClient（newHeads + 重连）",
+                  "b": "mod",
+                  "doc": "monitor",
+                  "kw": [
+                    "WSClient"
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/executor",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "executor · 修正引擎",
+                  "b": "new",
+                  "doc": "executor",
+                  "kw": [
+                    "SearchOptimalAmount"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "DetermineDirection()：偏差 → 买卖方向",
+                      "b": "new",
+                      "doc": "executor",
+                      "kw": [
+                        "DetermineDirection"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "SearchOptimalAmount() / refineBetween()",
+                      "b": "new",
+                      "doc": "executor",
+                      "kw": [
+                        "SearchOptimalAmount",
+                        "refineBetween"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "CalculateSqrtPriceLimitX96()（未接线）",
+                      "b": "new",
+                      "doc": "executor",
+                      "kw": [
+                        "CalculateSqrtPriceLimitX96"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "SubmitLoop / processTask / waitForReceipt",
+                      "b": "new",
+                      "doc": "executor",
+                      "kw": [
+                        "SubmitLoop",
+                        "processTask",
+                        "waitForReceipt"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/chain",
+              "children": [
+                {
+                  "t": "iface",
+                  "n": "ChainClient «PoolQuerier + PoolTrader»",
+                  "b": "mod",
+                  "doc": "chain",
+                  "kw": [
+                    "ChainClient"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "GetPoolPrice() / QuoteSwap() / ExecuteSwap()",
+                      "b": "mod",
+                      "doc": "chain",
+                      "kw": [
+                        "GetPoolPrice",
+                        "QuoteSwap",
+                        "ExecuteSwap"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "V2Client",
+                  "b": "mod",
+                  "doc": "chain",
+                  "kw": [
+                    "V2Client"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "V3Client",
+                  "b": "mod",
+                  "doc": "chain",
+                  "kw": [
+                    "V3Client"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "V4Client",
+                  "b": "mod",
+                  "doc": "chain",
+                  "kw": [
+                    "V4Client"
+                  ]
+                },
+                {
+                  "t": "class",
+                  "n": "ApproveTokens / transactor",
+                  "b": "mod",
+                  "doc": "chain",
+                  "kw": [
+                    "ApproveTokens",
+                    "sendTransaction"
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/binance",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "binance.Client",
+                  "b": "mod",
+                  "doc": "binance",
+                  "kw": [
+                    "binance.Client",
+                    "api.binance.com"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "FetchPrice()：REST 询价 + 3 次重试",
+                      "b": "mod",
+                      "doc": "binance",
+                      "kw": [
+                        "FetchPrice"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/events",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "events.Scanner",
+                  "b": "mod",
+                  "doc": "events",
+                  "kw": [
+                    "events.Scanner"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "ScanRange()：V2 Swap 事件补扫",
+                      "b": "mod",
+                      "doc": "events",
+                      "kw": [
+                        "ScanRange"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/db",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "db.Store / queries",
+                  "b": "mod",
+                  "doc": "db",
+                  "kw": [
+                    "db.Store",
+                    "InsertCorrectionLog"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "InsertPriceSnapshot() / InsertSwapEvent()",
+                      "b": "mod",
+                      "doc": "db",
+                      "kw": [
+                        "InsertPriceSnapshot",
+                        "InsertSwapEvent"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "InsertCorrectionLog() / Query*()",
+                      "b": "mod",
+                      "doc": "db",
+                      "kw": [
+                        "InsertCorrectionLog",
+                        "QueryCorrectionLogs"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/config",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "config.Load",
+                  "b": "mod",
+                  "doc": "config",
+                  "kw": [
+                    "config.Load",
+                    "internal/config"
+                  ]
+                }
+              ]
+            },
+            {
+              "t": "pkg",
+              "n": "internal/api",
+              "children": [
+                {
+                  "t": "class",
+                  "n": "api.API / api.Handler",
+                  "b": "mod",
+                  "doc": "api",
+                  "kw": [
+                    "api.API",
+                    "api.Handler"
+                  ],
+                  "children": [
+                    {
+                      "t": "method",
+                      "n": "GET /api/keeper-status",
+                      "b": "mod",
+                      "doc": "api",
+                      "kw": [
+                        "/api/keeper-status"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "GET /api/price-history",
+                      "b": "mod",
+                      "doc": "api",
+                      "kw": [
+                        "/api/price-history"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "GET /api/corrections",
+                      "b": "mod",
+                      "doc": "api",
+                      "kw": [
+                        "/api/corrections"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "GET /api/balances",
+                      "b": "mod",
+                      "doc": "api",
+                      "kw": [
+                        "/api/balances"
+                      ]
+                    },
+                    {
+                      "t": "method",
+                      "n": "GET /api/transactions",
+                      "b": "mod",
+                      "doc": "api",
+                      "kw": [
+                        "/api/transactions"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "pkg",
+          "n": "deploy/ · 配置与编排",
+          "children": [
+            {
+              "t": "class",
+              "n": "contracts.json / config.json",
+              "b": "old",
+              "doc": "deploycfg",
+              "kw": [
+                "deploy/contracts.json",
+                "deploy/config.json"
+              ]
+            },
+            {
+              "t": "class",
+              "n": "docker-compose.yml",
+              "b": "old",
+              "doc": "env",
+              "kw": [
+                "docker-compose"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "pkg",
+          "n": "外部依赖与辅助",
+          "children": [
+            {
+              "t": "class",
+              "n": "Uniswap V2/V3/V4（Sepolia）",
+              "b": "old",
+              "doc": "chain",
+              "kw": [
+                "Uniswap Sepolia"
+              ]
+            },
+            {
+              "t": "class",
+              "n": "Binance REST API",
+              "b": "old",
+              "doc": "binance",
+              "kw": [
+                "api.binance.com"
+              ]
+            },
+            {
+              "t": "class",
+              "n": "React Web UI（辅助，只读 API）",
+              "b": "old",
+              "doc": "api",
+              "kw": [
+                "React UI"
+              ]
+            },
+            {
+              "t": "class",
+              "n": "测试：Foundry + Go 单测",
+              "b": "old",
+              "doc": "tests",
+              "kw": [
+                "contracts/test"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "docs": [
+    {
+      "id": "tokens",
+      "b": "新增",
+      "t": "BTCBeta / USDTBeta / ETHBeta — 测试代币三件套",
+      "f": "contracts/contracts/{BTCBeta,USDTBeta,ETHBeta}.sol · 39 + 39 + 27 行",
+      "body": "<ul><li><b>定位</b>：三个测试 ERC20，统一 18 位小数，供给全部是本项目自己 mint 的。</li><li><b>供给上限</b>：BTCB 2100 万；USDTB 840 亿；ETHB 无上限。owner 才能 <code>mint</code>，超限 revert <code>ExceedsMaxSupply</code>。</li><li><b>burn(from, amount)</b> 走 <code>_spendAllowance</code>：调用者必须先获得 from 的授权，不是任意烧。</li><li><b>与 keeper 的关系</b>：部署脚本把修正本金 mint 给 keeper 地址；owner 也是 keeper 签名账户。</li><li><b>地址排序</b>：BTCB <code>0x5dF7…2326B</code> 最小 → 在 V4 PoolKey 里是 currency0；USDTB <code>0x9213…AF07e</code>；ETHB <code>0x6406…Eb14</code>。</li></ul>"
+    },
+    {
+      "id": "v4base",
+      "b": "新增",
+      "t": "V4RouterBase — V4 路由共享基类（abstract）",
+      "f": "contracts/contracts/V4RouterBase.sol · 61 行",
+      "body": "<ul><li><b>为什么存在</b>：Sepolia 只有草案版 V4 PoolManager，没有 getter 也没有可调 periphery；所有操作必须在 <code>unlock</code> 回调里完成。两个自写路由共用这里的 owner 与结算逻辑。</li><li><b>成员</b>：immutable <code>poolManager</code>、<code>owner</code>、<code>transferOwnership</code>、<code>recoverTokens</code>、<code>receive</code>、<code>INT128_MASK</code>。</li><li><b>结算顺序是硬约束</b>：<code>_settleCurrency</code> 先 <code>sync(currency)</code>，再由 owner 直接 <code>transferFrom</code> 到 PoolManager，最后 <code>settle()</code>。顺序错了直接 <code>CurrencyNotSettled</code>。</li><li><b>BalanceDelta 打包</b>：一个 int256，高 128 位 = amount0，低 128 位 = amount1，各自有符号；负数表示 owner 欠池子。</li></ul>"
+    },
+    {
+      "id": "v4init",
+      "b": "新增",
+      "t": "V4Initializer — 建池专用 unlock 回调",
+      "f": "contracts/contracts/V4Initializer.sol · 66 行",
+      "body": "<ul><li><b>职责</b>：<code>initializePool(token0, token1, fee, tickSpacing, sqrtPriceX96)</code> 走 <code>unlock</code> → <code>unlockCallback</code> → <code>PoolManager.initialize</code>。</li><li><b>hooks 固定 address(0)</b>：PRD 决定 V4 不用自定义 Hook，价格同步完全由链下 keeper 做。</li><li><b>没有 owner 守卫</b>：任何人可调，但池子已初始化后 <code>initialize</code> 会 revert；部署脚本按 <code>PoolAlreadyInitialized</code> 容错。</li><li><b>只在部署期用</b>：日常修正只走 V4SwapRouter；补流动性走 V4LiquidityRouter。</li><li><b>细节</b>：<code>poolId = keccak256(abi.encode(currency0, currency1, fee, tickSpacing, hooks))</code>，必须 <code>abi.encode</code> 不能 packed。</li></ul>"
+    },
+    {
+      "id": "v4liq",
+      "b": "新增",
+      "t": "V4LiquidityRouter — 直接操作 PoolManager 头寸",
+      "f": "contracts/contracts/V4LiquidityRouter.sol · 143 行",
+      "body": "<ul><li><b>职责</b>：<code>addLiquidity(PoolKey, tickLower, tickUpper, liquidity, amount0Max, amount1Max)</code>，<code>onlyOwner</code>。</li><li><b>不走 PositionManager</b>：不铸 NFT，头寸用 <code>salt = 0</code> 直接记在 PoolManager 内部；<code>unlockCallback</code> 里 <code>modifyLiquidity → sync/settle/take</code>。</li><li><b>tick 对齐</b>：全区间用 <code>±887220</code>（不是 ±887272），因为 887272 不是 tickSpacing 60 的倍数，会触发 <code>flipTick</code> revert。</li><li><b>资金结算</b>：按 BalanceDelta 拆两个 int128；负数=owner 欠池子（settle），正数=<code>take</code> 取回。</li><li><b>部署后</b>：owner 是 keeper EOA；<code>seed-v4-liquidity.ts</code> 首次补种后极少再动。</li></ul>"
+    },
+    {
+      "id": "v4swap",
+      "b": "新增",
+      "t": "V4SwapRouter — keeper 专用的 V4 交换入口",
+      "f": "contracts/contracts/V4SwapRouter.sol · 155 行",
+      "body": "<ul><li><b>职责</b>：<code>executeSwap(PoolKey, zeroForOne, amountSpecified, sqrtPriceLimitX96, amountOutMinimum)</code>，<code>onlyOwner</code>，发 <code>SwapExecuted</code>。</li><li><b>符号约定陷阱</b>：草案 PoolManager 里负 <code>amountSpecified</code> = exact-input，正数 = exact-output，和上游 v4-core 相反。keeper 永远传 <code>-amountIn</code>。</li><li><b>滑点保护</b>：keeper 把报价 <code>amountOut</code> 原样当 <code>amountOutMinimum</code>，靠 revert 兜底，不额外留余量。</li><li><b>价格极限</b>：卖出用 <code>MIN_SQRT_RATIO + 1 = 4295128740</code>，买入用 <code>MAX_SQRT_RATIO - 1</code>；传 0 必 revert。</li><li><b>回调流程</b>：<code>unlockCallback</code> 内 <code>PoolManager.swap</code> → <code>sync/settle/take</code>；只给 keeper 这个 owner 用。</li></ul>"
+    },
+    {
+      "id": "deploy",
+      "b": "调整",
+      "t": "Hardhat 部署脚本链 — 代币 → 池子 → 流动性",
+      "f": "contracts/scripts/deploy*.ts · seed-v4-liquidity.ts · export-config.ts",
+      "body": "<ul><li><b>deploy.ts</b>：部署 3 个代币，写 <code>contracts/tokens.json</code>。</li><li><b>deploy-pools.ts</b>（585 行）：先拉 Binance BTCUSDT/ETHUSDT 价，再按价初始化 V2（createPair + addLiquidity）、V3（fee 3000，全区间 ±887220）、V4（fee 3000，tickSpacing 60，V4Initializer 建池），写 <code>pools.json</code>。</li><li><b>deploy-v4.ts</b> 是独立 V4 建池版；<b>deploy-v4-liquidity-router.ts / deploy-v4-swap-router.ts</b> 部署两个自写路由（幂等，owner = keeper EOA）。</li><li><b>seed-v4-liquidity.ts</b>：extsload 读 liquidity，非 0 跳过；按全区间公式算 L；授权 110% 后 <code>addLiquidity</code>；成功打印 <code>SEED-V4-LIQUIDITY-OK</code>。</li><li><b>export-config.ts</b> 是唯一写 <code>deploy/contracts.json</code> 的脚本；<b>export-keeper-config.ts</b> 只写 config.json 基础字段，检查间隔是手工补的。</li></ul>"
+    },
+    {
+      "id": "rescue",
+      "b": "调整",
+      "t": "救援脚本 — #63 / #64 两次事故的修复工具",
+      "f": "contracts/scripts/rescue-v3-btc-usdt.ts · rescue-v4-pools.ts",
+      "body": "<ul><li><b>rescue-v3-btc-usdt.ts（#63）</b>：V3 价格漂出 ±20% 区间后 <code>liquidity()=0</code>，keeper 估不出深度。三步：目标价周围补 ±20% band → QuoterV2 80 步二分求出无上限买入量把价打回目标 → 落地价处补全区间头寸。</li><li><b>rescue-v4-pools.ts（#64）</b>：V4 btcUsdt / ethUsdt 被买单推高。只卖 base 向下落地，不加流动性。</li><li><b>报价器饱和兜底</b>：先用 ε-probe 边际价二分；失败退回闭式 <code>L·Q96·(√P−√T)/(√T·√P)</code>，再除以 0.997 补 0.3% 手续费。</li><li><b>共同点</b>：只调 <code>V4SwapRouter.executeSwap</code>，<code>amountSpecified</code> 取负；限价用 MIN+1 / MAX−1。</li><li><b>注意</b>：<code>deploy/contracts.json</code> 的 <code>v4.btcUsdt.tick_spacing=10</code>，但建池脚本都传 60——改配置前先核对链上 poolId。</li></ul>"
+    },
+    {
+      "id": "deploycfg",
+      "b": "调整",
+      "t": "deploy/contracts.json + deploy/config.json — 地址与配置",
+      "f": "deploy/contracts.json · deploy/config.json（由 export-config.ts 生成）",
+      "body": "<ul><li><b>contracts.json</b>：<code>tokens</code>、<code>pools</code>（V2/V3 地址 + V4 PoolKey 对象）、<code>contracts</code>（Uniswap Sepolia 官方地址 + 自部署 <code>v4SwapRouter 0xbA4F…8290</code>、<code>v4LiquidityRouter 0xF361…3875</code>）、<code>network</code>。</li><li><b>config.json</b>：<code>contracts_path</code>、<code>sqlite_path</code>、<code>api_port</code>、<code>binance_api_url</code>、<code>check_interval_blocks</code>、<code>check_interval_overrides</code>；不放 RPC URL 和私钥。</li><li><b>加载链</b>：<code>config.Load</code> 先读 config.json 合并默认值，再按 <code>contracts_path</code> 读 contracts.json 填 Tokens / UniswapV2 / V3 / V4。</li><li><b>V4 池地址</b>：不是合约地址，是 poolId 的低 160 位；keeper 用 PoolKey 现算 <code>keccak256(abi.encode(...))</code>。</li><li><b>环境变量覆盖</b>：<code>SEPOLIA_RPC_URL</code>、<code>SEPOLIA_WS_URL</code>、<code>PRIVATE_KEY</code>、<code>SQLITE_PATH</code>、<code>CONFIG_PATH</code>。</li></ul>"
+    },
+    {
+      "id": "main",
+      "b": "调整",
+      "t": "cmd/keeper/main.go — 装配入口",
+      "f": "keeper/cmd/keeper/main.go · 247 行",
+      "body": "<ul><li><b>固定启动顺序</b>：<code>config.Load</code> → <code>db.NewStore</code> → <code>ethclient.Dial</code> → 解析私钥 → 查 keeper ETH 余额（至少 0.01 ETH）→ 按配置构造 V2/V3/V4 链客户端。</li><li><b>启动时授权</b>：<code>ApproveTokens</code> 给 V3 SwapRouter 和 V4 SwapRouter 授权 MaxUint256，发完不等收据。</li><li><b>V4 poolId</b>：<code>deriveV4PoolID</code> 把 PoolKey 编码后 keccak256 取低 160 位，作为链客户端的查找键。</li><li><b>三个 goroutine</b>：WSClient 的 newHeads 监听、<code>go k.Run(ctx)</code>、HTTP API 的 <code>ListenAndServe</code>。</li><li><b>退出</b>：SIGINT/SIGTERM → <code>cancel()</code> → <code>wsClient.Stop()</code> → <code>apiServer.Shutdown</code>。</li></ul>"
+    },
+    {
+      "id": "config",
+      "b": "调整",
+      "t": "internal/config — JSON + 环境变量",
+      "f": "keeper/internal/config/config.go · 324 行",
+      "body": "<ul><li><b>Load 路径顺序</b>：显式参数 → 环境变量 <code>CONFIG_PATH</code> → 默认 <code>../deploy/config.json</code>；JSON 覆盖默认值。</li><li><b>默认值</b>：APIPort 8080、SQLitePath <code>data/keeper.db</code>、BinanceAPIURL <code>https://api.binance.com</code>、CheckIntervalBlocks 2。</li><li><b>loadContracts</b>：把 contracts.json 映射成 Tokens 与 UniswapV2/3/4 配置；V4 池键 camelCase 转 snake_case。</li><li><b>校验</b>：必须有 RPC URL、private_key、三个代币地址；api_port 1..65535；间隔 &gt; 0；overrides 只允许 5 个池键（v2_btc_usdt / v3_btc_usdt / v4_btc_usdt / v4_eth_usdt / v4_eth_btc）。</li><li><b>KeeperAddress</b> 由私钥推导，不需要单独配置。</li></ul>"
+    },
+    {
+      "id": "keeper",
+      "b": "新增",
+      "t": "internal/keeper — 主循环 Keeper.Run",
+      "f": "keeper/internal/keeper/keeper.go · 767 行",
+      "body": "<ul><li><b>buildPoolEntries</b> 固定 5 个受监控池：V2 btc_usdt（只快照 + 扫事件）、V3 btc_usdt、V4 btc_usdt、V4 eth_usdt、V4 eth_btc（派生参考价）。</li><li><b>Run 启动检查</b>：ETH ≥ 0.01、所有配置合约有字节码、V4 池 liquidity &gt; 0，任一失败直接退出。随后启动 SubmitLoop 与 events.Scanner。</li><li><b>processBlock</b>：<code>tickDuePools</code> 按「收到的 head 数」到期（默认间隔 2，可 per-pool 覆盖）；没有到期池直接返回——安静区块零开销。</li><li><b>判定</b>：拉 Binance 价 → GetPoolPrice → CalculateDeviation；<code>|dev| ≥ 1%</code> 且该池不在 in-flight 才进入修正。</li><li><b>修正</b>：DetermineDirection → poolDepthLimit（10% 储备）→ SearchOptimalAmount → SubmitLoop.Submit；每个到期块都写 WriteSnapshots。</li><li><b>可靠性</b>：连续失败 100 次或 SubmitLoop.Errors 触发致命退出；revert / 收据超时不 crash。</li></ul>"
+    },
+    {
+      "id": "monitor",
+      "b": "新增",
+      "t": "internal/monitor — 偏差、派生价与快照",
+      "f": "keeper/internal/monitor · deviation / derived / inverted / snapshot / wsclient · 5 个源文件",
+      "body": "<ul><li><b>deviation.go</b>：<code>CalculateDeviation(chain, binance) = (chain − binance) / binance</code>（正 = 链上偏高）；<code>IsOverThreshold</code> 为 <code>abs(dev) ≥ 0.01</code>，±1% 硬编码无配置项。</li><li><b>derived.go</b>：<code>DerivedPrice(ethUSDT, btcUSDT)</code> 只给 eth_btc 用，参考价 = ETHUSDT / BTCUSDT；按 BTC 地址识别方向。</li><li><b>inverted.go</b>：比例 &gt; 10 或 &lt; 0.1 时只告警（WarnInvertedOnce 去重），绝不翻转买卖方向。</li><li><b>snapshot.go</b>：<code>WriteSnapshots</code> 按池写入 price_snapshots（直接价或派生价都走同一个入口）。</li><li><b>wsclient.go</b>：<code>WSClient</code> 订阅 newHeads，缓冲 64；断线 1s→60s 指数退避重连；90s 无新头 watchdog 强制重连。</li></ul>"
+    },
+    {
+      "id": "binance",
+      "b": "调整",
+      "t": "internal/binance — Binance REST 客户端",
+      "f": "keeper/internal/binance/binance.go · 114 行",
+      "body": "<ul><li><b>接口</b>：<code>FetchPrice(ctx, symbol)</code> 调 <code>GET {baseURL}/api/v3/ticker/price?symbol=SYMBOL</code>。</li><li><b>默认策略</b>：HTTP 超时 5s、最多重试 3 次、重试间隔 1s；均可用 option 覆盖。</li><li><b>符号映射在 keeper</b>：btc_usdt→BTCUSDT、eth_usdt→ETHUSDT、eth_btc→ETHBTC。</li><li><b>调用频率</b>：每个有到期池的区块都拉 BTCUSDT + ETHUSDT（失败中止本块）；ETHBTC 尽力而为，失败只告警。</li><li><b>解析</b>：响应里的 price 是字符串，用 Sscanf 转 float。</li></ul>"
+    },
+    {
+      "id": "executor",
+      "b": "新增",
+      "t": "internal/executor — 方向判定、搜索与提交",
+      "f": "keeper/internal/executor · direction / search / limit / submit",
+      "body": "<ul><li><b>DetermineDirection</b>：dev ≥ 0（链上偏高）→ 卖 base（tokenIn = base）；dev &lt; 0 → 买 base（tokenIn = quote）。</li><li><b>SearchOptimalAmount</b>：阶梯从 1e12 wei 起倍增，最后必探 cap；只有 <code>MarginalPriceOutPerIn</code> 非空且 <code>|dev| ≤ 1%</code> 的报价才算候选；符号翻转时 <code>refineBetween</code> 二分 ≤ 48 步，容差 0.05%。</li><li><b>无解</b>：返回 landed outside window 错误，不提交交易。</li><li><b>limit.go 未接线</b>：<code>CalculateSqrtPriceLimitX96</code> 已实现但生产未用；实际限价靠 <code>minAmountOut = 报价 AmountOut</code>，靠 revert 防滑点。</li><li><b>SubmitLoop</b>：单 worker 串行；<code>Submit</code> 先标 in-flight 再入队；<code>processTask</code> 执行 ExecuteSwap → <code>waitForReceipt</code>（2s 轮询 / 单次 10s / 最长 3m）→ <code>InsertCorrectionLog(success = receipt.Status == 1)</code> → 清 in-flight。</li><li><b>错误分级</b>：只有广播前错误进 <code>Errors()</code>（Keeper.Run 致命退出）；revert / 超时只记失败日志。</li></ul>"
+    },
+    {
+      "id": "chain",
+      "b": "调整",
+      "t": "internal/chain — V2/V3/V4 链上适配",
+      "f": "keeper/internal/chain · interface / v2 / v3 / v4 / approve / transactor",
+      "body": "<ul><li><b>接口</b>：<code>ChainClient</code> = PoolQuerier(<code>GetPoolPrice</code>, <code>QuoteSwap</code>) + PoolTrader(<code>ExecuteSwap</code>) + PoolVersion；可选 ReserveReader / LiquidityReader 由 keeper 类型断言。</li><li><b>V2Client</b>：getReserves 读价；getAmountsOut 报价（无边际价 → 永不进修正候选）；swapExactTokensForTokens。实际只用于快照。</li><li><b>V3Client</b>：slot0 的 sqrtPriceX96 读价；QuoterV2 报价 + sqrtPriceX96After 推边际价；GetReserves 有流动性→虚拟深度，liquidity=0→balanceOf 兜底；exactInputSingle 限价用 MIN+1 / MAX−1。</li><li><b>V4Client</b>：poolId 低 160 位当键；extsload 读状态：基址 <code>keccak256(poolId . 6)</code>，sqrtPrice 在 slot0，liquidity 在 +3（uint128）；草案 quoter 只给 (amountOut, gas)，边际价用 ε-probe（ε = max(1, amount&gt;&gt;12)）求导；ExecuteSwap 传负 amountSpecified。</li><li><b>approve.go / transactor.go</b>：启动时 ApproveTokens(MaxUint256) 只发不等收据；交易是 legacy，每笔 PendingNonceAt，gasPrice 下限 1 gwei。</li></ul>"
+    },
+    {
+      "id": "events",
+      "b": "调整",
+      "t": "internal/events — V2 Swap 事件增量扫描",
+      "f": "keeper/internal/events/scanner.go · 165 行",
+      "body": "<ul><li><b>只扫 V2</b>：Pair 的 Swap 事件（topic 0xd78ad95f…d822），不扫 V3/V4。</li><li><b>游标</b>：存 <code>scan_state</code> 表（GetLastScannedBlock / SetLastScannedBlock）；新库从第一个看到的区块开始。</li><li><b>补扫时机</b>：只在 V2 池到期的区块触发，<code>ScanRange</code> 最多补 500 块。</li><li><b>入库</b>：<code>InsertSwapEvent</code> 写 block_number、tx_hash、log_index、pool_address、sender、四个 amount、timestamp。</li><li><b>消费方</b>：API 的 <code>/api/transactions</code> 读这张表给 UI 的交易历史。</li></ul>"
+    },
+    {
+      "id": "db",
+      "b": "调整",
+      "t": "internal/db — SQLite 存储层",
+      "f": "keeper/internal/db · db.go 265 行 · queries.go 336 行",
+      "body": "<ul><li><b>驱动</b>：<code>modernc.org/sqlite</code>（纯 Go，驱动名 <code>sqlite</code>），开 WAL + 外键，迁移版本 1-5。</li><li><b>业务表</b>：<code>price_snapshots</code>（每块快照）、<code>correction_logs</code>（修正日志，success 布尔）、<code>swap_events</code>（V2 事件）；另有 <code>scan_state</code>（单行游标）与 <code>migrations</code>。</li><li><b>写</b>：<code>InsertPriceSnapshot</code> / <code>InsertCorrectionLog</code> / <code>InsertSwapEvent</code> / <code>SetLastScannedBlock</code>。</li><li><b>读</b>：<code>QueryPriceHistory</code>（hours 时间窗）、<code>QuerySwapEvents</code>、<code>QueryCorrectionLogs</code>、<code>GetLatestPriceSnapshots</code>、<code>GetLatestCorrections</code>、<code>GetUniqueSenders</code>。</li><li><b>时间戳</b>：存 TEXT；读取时兼容 RFC3339 与 modernc 的 Time.String() 格式，统一转 UTC。</li></ul>"
+    },
+    {
+      "id": "api",
+      "b": "调整",
+      "t": "internal/api — HTTP API（5 个 GET 端点）",
+      "f": "keeper/internal/api/api.go · 319 行",
+      "body": "<ul><li><b>路由</b>：<code>GET /api/keeper-status</code>、<code>/api/price-history</code>、<code>/api/transactions</code>、<code>/api/corrections</code>、<code>/api/balances</code>；非 GET 返回 405。</li><li><b>keeper-status</b>：聚合最新快照 + 最近成功修正 + 已扫描块号；<b>balances</b> 走 RPC <code>balanceOf</code>（errgroup 并发上限 10）。</li><li><b>过滤</b>：价格历史按 pool_version + pair + hours；交易按 sender；修正按 pool。</li><li><b>中间件</b>：CORS 全开（<code>*</code>），OPTIONS 直接 204；不托管静态 UI。</li><li><b>UI 消费</b>：<code>ui/src/api/keeper.ts</code> 只调 4 个端点（price-history / balances / transactions / keeper-status）；<code>/api/corrections</code> 目前没有前端调用。</li></ul>"
+    },
+    {
+      "id": "tests",
+      "b": "测试",
+      "t": "测试 — Foundry 单测 + Go 单测 + E2E",
+      "f": "contracts/test/*.t.sol · keeper/**/*_test.go · keeper/e2e",
+      "body": "<ul><li><b>Foundry 6 个</b>：3 个代币测试 + V4LiquidityRouter / V4SwapRouter Mock 单测 + <code>V4SwapRouter.fork.t.sol</code>（分叉真实草案 PoolManager，钉死 sync → transferFrom → settle 顺序；没设 RPC 时 SKIP）。</li><li><b>Go 34 个 *_test.go</b>：executor 搜索（floor / limit / subfloor / overshoot / direction）、chain（marginal / 储备 / liquidity slot / swap 符号）、keeper 主循环（in-flight、到期池、V2 回填）、api、db、config。</li><li><b>keeper/e2e</b>：integration build tag 手动回归；单池与 8 阶段全链路，验证 5N 区块窗口内价格恢复 ±1%。</li><li><b>常用命令</b>：<code>cd contracts &amp;&amp; forge test</code>；<code>cd keeper &amp;&amp; go test ./...</code>；e2e 见 README。</li></ul>"
+    },
+    {
+      "id": "env",
+      "b": "复用",
+      "t": "环境与启动 — 从零跑起来",
+      "f": "README.md · scripts/start-local.sh · deploy/docker-compose.yml",
+      "body": "<ul><li><b>前置</b>：Node 22+、Go 1.22+、Docker；根目录 <code>.env</code> 填 <code>SEPOLIA_RPC_URL</code>、<code>SEPOLIA_WS_URL</code>、<code>PRIVATE_KEY</code>。</li><li><b>部署合约</b>：<code>npx hardhat run scripts/deploy.ts --network sepolia</code>，再依次跑 <code>deploy-pools.ts</code>、<code>deploy-v4-liquidity-router.ts</code>、<code>deploy-v4-swap-router.ts</code>、<code>seed-v4-liquidity.ts</code>、<code>export-config.ts</code>、<code>export-keeper-config.ts</code>。</li><li><b>本地 keeper</b>：<code>./scripts/start-local.sh</code>（读 .env，CONFIG_PATH=deploy/config.json，SQLITE_PATH=keeper/data/keeper.db）；或 <code>go run ./cmd/keeper</code>。</li><li><b>容器一键</b>：<code>cd deploy &amp;&amp; docker compose up -d --build</code>；UI 在 <code>http://localhost:3000</code>，keeper API 在 <code>:8080</code>，健康检查 <code>/api/keeper-status</code>。</li><li><b>数据持久化</b>：SQLite 文件在 docker volume <code>keeper-data</code>；配置文件只读挂载进容器。</li></ul>"
+    }
+  ],
+  "tour": [
+    {
+      "tab": "over",
+      "tree": null,
+      "sl": "全景鸟瞰",
+      "title": "第 1 站 · 全景鸟瞰：合约在左，Keeper 在右",
+      "text": "这是当前实现（main @ 4d549c4）的架构地图，分四块：链上合约（左）、Hardhat 部署脚本、Go keeper（右）、外部系统。颜色即分层：<b>绿=核心合约与修正引擎</b>，<b>橙=入口与适配/基础设施</b>，<b>蓝=外部系统</b>，<b>灰=配置、测试与辅助</b>（引擎徽标文字固定为新增/调整/复用，按颜色读分层）。数据流方向：部署脚本 → 配置 → keeper 装配 → 检查 → 修正 → SQLite → HTTP API → UI。"
+    },
+    {
+      "tab": "over",
+      "tree": "deploy.ts",
+      "sl": "部署脚本链",
+      "title": "第 2 站 · 部署脚本链：从代币到池子",
+      "text": "先看左侧 contracts/scripts。<code>deploy.ts</code> 发三个代币；<code>deploy-pools.ts</code> 拉 Binance 价并按价初始化 V2/V3/V4 池；两个 router 部署脚本放出 keeper 专用的链上入口；<code>seed-v4-liquidity.ts</code> 补 V4 流动性；<code>export-config.ts</code> 写 <code>deploy/contracts.json</code> 给 keeper 读。注意脚本是幂等的，重复跑会跳过已完成的步骤。"
+    },
+    {
+      "tab": "over",
+      "tree": "V4SwapRouter",
+      "sl": "V4 链上路由",
+      "title": "第 3 站 · V4 合约：草案 PoolManager 的三个小路由",
+      "text": "Sepolia 的 V4 PoolManager 是旧草案：没有 getter，操作必须进 <code>unlock</code> 回调。所以这里拆成 <code>V4Initializer</code>（建池）、<code>V4LiquidityRouter</code>（加流动性，不铸 NFT）、<code>V4SwapRouter</code>（交换，keeper 专用），共享 <code>V4RouterBase</code> 的 owner 与结算逻辑。两个坑：<b>负数 amountSpecified 才是 exact-input</b>；结算必须 sync → transferFrom → settle。"
+    },
+    {
+      "tab": "over",
+      "tree": "main.go",
+      "sl": "装配入口",
+      "title": "第 4 站 · cmd/keeper/main.go：装配三个 goroutine",
+      "text": "<code>main.go</code> 按固定顺序装配：<code>config.Load</code> → SQLite → RPC → 私钥 → 余额检查（≥ 0.01 ETH）→ V2/V3/V4 链客户端 → 启动授权 → <code>WSClient</code>。然后起三个 goroutine：newHeads 监听、<code>k.Run(ctx)</code>、HTTP API。收到信号时 cancel → 关 WS → 关 API。"
+    },
+    {
+      "tab": "over",
+      "tree": "Keeper",
+      "sl": "主循环",
+      "title": "第 5 站 · internal/keeper：每 N 个区块检查一次",
+      "text": "<code>Keeper.Run</code> 只认 newHeads。每个 head 走 <code>processBlock</code>，<code>tickDuePools</code> 按池子间隔（默认 2，可 per-pool 覆盖）判定到期池——没到期就是安静区块，什么都不做。到期池里 V2 只快照 + 扫事件，V3/V4 才做偏差检查和修正。5 个池：v2/v3/v4 btc_usdt、v4 eth_usdt、v4 eth_btc（派生价）。"
+    },
+    {
+      "tab": "seq",
+      "tree": "Run()：启动检查",
+      "sl": "检查→修正链路",
+      "title": "第 6 站 · 时序图：一次 newHeads 的完整生命周期",
+      "text": "切到时序图。上半段是一次检查：拉 Binance 价 → <code>GetPoolPrice</code> → 算偏差 → 在 ±1% 以内就只写快照。下半段是修正：方向判定 → 10% 储备上限 → 搜索最优量 → 提交 → 等收据 → 落 <code>correction_logs</code>。最后②号阶段是读取链路：UI 读 API，API 读 SQLite。绿色是本项目代码，灰色虚线是外部系统。"
+    },
+    {
+      "tab": "flow",
+      "tree": "executor · 修正引擎",
+      "sl": "方法级流程",
+      "title": "第 7 站 · 流程图：分支、守卫与兜底",
+      "text": "切到流程图看方法级分支。<code>SearchOptimalAmount</code> 从 1e12 wei 起倍增到 cap，最后一级必探 cap；只有带边际价且 |dev| ≤ 1% 的报价才被接受，符号翻转时二分到 0.05%。守卫：<code>IsInFlight</code> 防重复修正；储备上限 10% 防打穿池子；无解时只记日志不交易。<code>limit.go</code> 的限价函数已实现但未接线。"
+    },
+    {
+      "tab": "flow",
+      "tree": "SubmitLoop",
+      "sl": "提交与落账",
+      "title": "第 8 站 · 提交与落账：收据说了算",
+      "text": "<code>SubmitLoop</code> 是单 worker 串行队列。<code>Submit</code> 先把池子标成 in-flight 再入队，收据落地后才清除。成功与否只看 <code>receipt.Status == 1</code>；revert 或 3 分钟没等到收据都记 <code>success=false</code>，但不会让 keeper 崩。只有广播前的错误进 <code>Errors()</code>，触发 <code>Keeper.Run</code> 致命退出。"
+    },
+    {
+      "tab": "over",
+      "tree": "api.Handler",
+      "sl": "读取链路",
+      "title": "第 9 站 · API 与 UI：数据怎么出去",
+      "text": "最后一站看右侧出口。<code>internal/api</code> 提供 5 个 GET 端点，读 SQLite 三张表和 RPC 余额；<code>React UI</code> 只轮询其中 4 个（price-history / balances / transactions / keeper-status）。CORS 全开，方便 UI 独立部署。部署用 <code>deploy/docker-compose.yml</code> 起 keeper + ui 两个容器。"
+    },
+    {
+      "tab": "over",
+      "tree": null,
+      "sl": "自由探索",
+      "title": "🎉 导览完成 · 自由探索",
+      "text": "现在自由探索：左侧工程树、中间图、右侧说明卡三方联动；树支持搜索。想动手就从环境卡开始：<code>docker compose up -d --build</code> 或 <code>./scripts/start-local.sh</code>。改代码前先看 tests 卡和对应模块卡的「容易忽略的点」。"
+    }
+  ]
+}
