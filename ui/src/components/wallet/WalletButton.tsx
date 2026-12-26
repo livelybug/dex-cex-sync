@@ -77,7 +77,7 @@ export function WalletButton() {
   // Default: disconnected
   return (
     <Button variant="primary" onClick={handleConnect}>
-      Connect Wallet
+      Connect Sepolia Wallet
     </Button>
   )
 }

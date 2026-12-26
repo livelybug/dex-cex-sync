@@ -47,6 +47,7 @@ Keeper HTTP API: `http://localhost:8080`
 cd ui && npm install && cd ..
 
 scripts/start-ui.sh
+```
 
 ## 4. 验证
 

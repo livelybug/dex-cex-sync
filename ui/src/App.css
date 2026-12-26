@@ -692,6 +692,7 @@
 .data-table__loading,
 .data-table__empty {
   animation: breathe-fade 3.2s var(--ease-in-out) infinite;
+  text-align: center;
 }
 
 .data-table__error {
