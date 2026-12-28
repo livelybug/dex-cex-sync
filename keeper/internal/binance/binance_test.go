@@ -2,8 +2,11 @@ package binance
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -113,5 +116,33 @@ func TestFetchPriceRetry(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Errorf("expected 3 calls, got %d", calls)
+	}
+}
+// TestFetchPriceNoRetryOn418And429 pins the ban guard: 418 (IP ban) and 429
+// (rate limit) are terminal, one request each — retrying them only extends
+// the ban. Transient failures (5xx) keep their 3-attempt retry.
+func TestFetchPriceNoRetryOn418And429(t *testing.T) {
+	for _, status := range []int{http.StatusTeapot, http.StatusTooManyRequests} {
+		t.Run(fmt.Sprintf("status %d", status), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.WriteHeader(status)
+				fmt.Fprintf(w, `{"code":-1003,"msg":"Way too much request weight used"}`)
+			}))
+			defer server.Close()
+
+			client := NewClient(WithBaseURL(server.URL), WithMaxRetries(3), WithRetryDelay(10*time.Millisecond))
+			_, err := client.FetchPrice(context.Background(), "BTCUSDT")
+			if err == nil {
+				t.Fatal("FetchPrice() error = nil, want status error")
+			}
+			if !strings.Contains(err.Error(), strconv.Itoa(status)) {
+				t.Errorf("FetchPrice() error = %v, want it to name status %d", err, status)
+			}
+			if calls != 1 {
+				t.Errorf("calls = %d, want 1 (418/429 must not retry)", calls)
+			}
+		})
 	}
 }
