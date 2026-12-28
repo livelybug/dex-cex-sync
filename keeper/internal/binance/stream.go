@@ -48,9 +48,6 @@ func NewPriceCache() *PriceCache {
 // Example: Set("BTCUSDT", 0.0025) then Prices() -> BTCUSDT:0.0025, btc_usdt:0.0025.
 func (c *PriceCache) Set(symbol string, price float64) {
 	c.mu.Lock()
-	if c.entries == nil {
-		c.entries = make(map[string]priceSample)
-	}
 	c.entries[symbol] = priceSample{price: price, at: time.Now()}
 	c.mu.Unlock()
 }
