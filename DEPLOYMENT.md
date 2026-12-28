@@ -171,45 +171,6 @@ The only deployment that involves nginx is `docker compose up` in [deploy/](depl
 
 ---
 
-## 11. Deploy Keeper to Cloudflare Containers
-
-Always-awake hosted keeper at `https://dex-keeper.livelybug.workers.dev`. Requires the Workers Paid plan (Containers have no free tier), `npx wrangler login`, and a running Docker daemon (wrangler builds the keeper image locally).
-
-```bash
-cd cloudflare
-npm install
-npx wrangler deploy   # one command: builds ../keeper/Dockerfile, pushes the image, deploys the Worker
-```
-
-First deploy only — set the three Worker secrets (values from `.env`), then hit the URL once so the container starts with them:
-
-```bash
-printf '%s' "$PRIVATE_KEY"      | npx wrangler secret put PRIVATE_KEY
-printf '%s' "$SEPOLIA_RPC_URL"  | npx wrangler secret put SEPOLIA_RPC_URL
-printf '%s' "$SEPOLIA_WS_URL"   | npx wrangler secret put SEPOLIA_WS_URL
-curl https://dex-keeper.livelybug.workers.dev/api/keeper-status
-```
-
-How it works:
-
-- `cloudflare/src/index.ts` proxies every request to the single container instance (`max_instances: 1`; the keeper holds a private key and must never run twice) and overrides `onActivityExpired()` so the container never sleeps — the keeper's outbound WebSocket does not count as inbound activity.
-- The Worker secrets are passed into the container as env vars and override the baked `deploy/config.json` (same precedence as docker-compose).
-- `deploy/config.json` + `deploy/contracts.json` are baked into the image (`keeper/Dockerfile`); the local docker-compose flow still volume-mounts its own copies over them.
-- SQLite lives on the container's ephemeral disk (`/data/keeper.db`); Cloudflare Containers have no volumes. Data persists while the instance runs and resets on image redeploy or host migration (accepted tradeoff, 2026-10-13).
-
-Managing the deployed container — `deploy/cloudflare-keeper.sh`:
-
-| Command | Action |
-|---------|--------|
-| `./deploy/cloudflare-keeper.sh status` | Show container app + instance state and the live `/api/keeper-status` output (probes the API only when an instance is running — status never wakes a stopped container) |
-| `./deploy/cloudflare-keeper.sh stop` | Stop the running instance via the authenticated `/admin/stop` endpoint — the container application stays deployed |
-| `./deploy/cloudflare-keeper.sh start` | Wake the container (any request auto-starts it) and wait until the keeper answers |
-| `./deploy/cloudflare-keeper.sh restart` | stop + start |
-
-`stop` authenticates with the `ADMIN_TOKEN` Worker secret, read from `.env` (or the `ADMIN_TOKEN` environment variable); set it once with `openssl rand -hex 32` and `wrangler secret put ADMIN_TOKEN`. `status` needs `npx wrangler login`. Stop/start needs no Docker or image rebuild, but every stop→start cycle resets SQLite history (ephemeral disk, see above); Worker secrets survive, and the instance may come back in a different Cloudflare location (e.g. hkg01 → nrt15). Note: Durable Objects keep running old class code until restarted, so a shim code change only takes effect after a container restart (stop, then start).
-
----
-
 ## 12. 2026-10-17 — Issue #16: V4 liquidity seeded, V4SwapRouter replaced
 
 All three V4 pools were seeded with full-range liquidity (tick −887220…887220)
