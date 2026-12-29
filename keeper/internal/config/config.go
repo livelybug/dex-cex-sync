@@ -21,6 +21,7 @@ type Config struct {
 	SQLitePath    string `json:"sqlite_path"`
 	APIPort       int    `json:"api_port"`
 	BinanceAPIURL string `json:"binance_api_url"`
+	BinanceWSURL  string `json:"binance_ws_url"`
 	ContractsPath string `json:"contracts_path"`
 
 	// CheckIntervalBlocks is the default price-check interval in blocks for
@@ -118,6 +119,7 @@ func DefaultConfig() *Config {
 		APIPort:             8080,
 		SQLitePath:          "data/keeper.db",
 		BinanceAPIURL:       "https://api.binance.com",
+		BinanceWSURL:        "wss://stream.binance.com:443",
 		ContractsPath:       "./contracts.json",
 		CheckIntervalBlocks: DefaultCheckIntervalBlocks,
 	}

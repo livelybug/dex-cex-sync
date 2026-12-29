@@ -3,10 +3,10 @@ package keeper
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
-	"strings"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -40,7 +40,8 @@ type Keeper struct {
 	store      *db.Store
 	rpc        *ethclient.Client
 	ws         *monitor.WSClient
-	binance    *binance.Client
+	cache      *binance.PriceCache
+	stream     *binance.Stream
 	submitLoop *executor.SubmitLoop
 	pools      []PoolEntry
 	privateKey *ecdsa.PrivateKey
@@ -67,9 +68,8 @@ func New(
 	chainClients []chain.ChainClient,
 	rpcClient *ethclient.Client,
 ) *Keeper {
-	binanceClient := binance.NewClient(
-		binance.WithBaseURL(cfg.BinanceAPIURL),
-	)
+	cache := binance.NewPriceCache()
+	stream := binance.NewStream(cfg.BinanceWSURL, cache)
 
 	chainID := big.NewInt(11155111) // Sepolia chain ID
 
@@ -90,7 +90,8 @@ func New(
 		store:      store,
 		rpc:        rpc,
 		ws:         ws,
-		binance:    binanceClient,
+		cache:      cache,
+		stream:     stream,
 		submitLoop: submitLoop,
 		pools:      pools,
 		privateKey: privateKey,
@@ -207,6 +208,9 @@ func (k *Keeper) Run(ctx context.Context) error {
 		return fmt.Errorf("startup check failed: %w", err)
 	}
 
+	k.stream.Start()
+	defer k.stream.Stop()
+
 	k.submitLoop.Start()
 	defer k.submitLoop.Stop()
 
@@ -271,6 +275,10 @@ func (k *Keeper) processBlock(ctx context.Context, blockNumber uint64, scanner *
 	// Fetch Binance prices
 	binancePrices, err := k.fetchBinancePrices(ctx)
 	if err != nil {
+		if errors.Is(err, binance.ErrNoFreshPrice) {
+			log.Printf("WARN: binance stream cache cold/stale: %v; skipping tick at block %d", err, blockNumber)
+			return nil
+		}
 		return fmt.Errorf("fetch binance prices: %w", err)
 	}
 
@@ -515,30 +523,11 @@ func (k *Keeper) poolInterval(key string) int {
 }
 
 func (k *Keeper) fetchBinancePrices(ctx context.Context) (map[string]float64, error) {
-	prices := make(map[string]float64)
-
-	// Always fetch BTCUSDT and ETHUSDT (needed for direct and derived pairs).
-	for _, symbol := range []string{"BTCUSDT", "ETHUSDT"} {
-		price, err := k.binance.FetchPrice(ctx, symbol)
-		if err != nil {
-			return nil, fmt.Errorf("fetch %s: %w", symbol, err)
-		}
-		prices[symbol] = price
-		lower := strings.ToLower(symbol)
-		prices[lower[:3]+"_"+lower[3:]] = price
-		log.Printf("binance price: %s=%.2f", symbol, price)
-	}
-
-	ethbtc, err := k.binance.FetchPrice(ctx, "ETHBTC")
+	prices, err := k.cache.Prices()
 	if err != nil {
-		log.Printf("WARN: failed to fetch ETHBTC from Binance: %v (derived pair will use calculated ratio)", err)
-	} else {
-		prices["ETHBTC"] = ethbtc
-		log.Printf("binance price: ETHBTC=%.8f", ethbtc)
+		return nil, err
 	}
-
-	log.Printf("binance prices map: %+v", prices)
-
+	log.Printf("binance prices (stream cache) map: %+v", prices)
 	return prices, nil
 }
 

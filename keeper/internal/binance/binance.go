@@ -3,11 +3,16 @@ package binance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
 )
+
+// errNoRetry marks a terminal Binance status (418 IP ban, 429 rate limit):
+// retrying makes the ban worse, so FetchPrice returns it immediately.
+var errNoRetry = errors.New("not retryable")
 
 // priceResponse represents the Binance ticker price API response.
 type priceResponse struct {
@@ -78,6 +83,9 @@ func (c *Client) FetchPrice(ctx context.Context, symbol string) (float64, error)
 			return price, nil
 		}
 		lastErr = err
+		if errors.Is(err, errNoRetry) {
+			return 0, fmt.Errorf("fetch price for %s: %w", symbol, err)
+		}
 	}
 	return 0, fmt.Errorf("fetch price for %s failed after %d retries: %w", symbol, c.maxRetries, lastErr)
 }
@@ -98,6 +106,9 @@ func (c *Client) doFetch(ctx context.Context, symbol string) (float64, error) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusTeapot || resp.StatusCode == http.StatusTooManyRequests {
+			return 0, fmt.Errorf("binance API returned status %d: %s: %w", resp.StatusCode, string(body), errNoRetry)
+		}
 		return 0, fmt.Errorf("binance API returned status %d: %s", resp.StatusCode, string(body))
 	}
 
