@@ -241,3 +241,22 @@
 1. **Uniswap V4 Sepolia 部署稳定性**：V4 是新版本，Sepolia 上可能存在合约地址变动或不稳定
 2. **V3 流动性区间被挤出**：大额干扰可能把价格推出±20%区间，需要手动重新提供流动性
 3. **1天时间限制**：核心功能优先交付，P2 优化视剩余时间决定
+
+### 自写 V4 路由
+
+V4 PoolManager 用 unlock 回调模式：调用方先调 `unlock(data)`，PoolManager 再回调 `unlockCallback(data)`，回调里执行 swap 或加流动性，然后 `settle` / `take` 结算。回调只发给发起调用的合约，EOA 收不到回调，所以 Keeper 不能直接调用 PoolManager。
+
+Sepolia 上部署的 PoolManager（`0xE03A1074c86CFeDd5C142C4F04F1a1536e203543`）是草稿版，语义和正式 V4 不同，官方 Universal Router / PositionManager 不兼容：
+
+| 差异 | 现象 | 自写路由的处理 |
+|---|---|---|
+| `amountSpecified` 符号相反 | 负数表示 exact-input | 按草稿版传参 |
+| `settle()` 测量 PoolManager 自身从上次 `sync()` 起的余额 | 先 `approve` 给 router 再转账不可见，revert `CurrencyNotSettled` | `sync(currency)` → `transferFrom(owner, poolManager)` → `settle()` |
+| `BalanceDelta` 打包成一个 `int256` | 高 128 位是 amount0，低 128 位是 amount1 | 按 128 位拆包 |
+
+因此写了两个最小路由，只做 Keeper 需要的动作：
+
+- `V4SwapRouter.executeSwap`：Keeper 修正偏差时调用；回调里 swap，检查最小输出，结算欠款、取回收入
+- `V4LiquidityRouter.addLiquidity`：播种流动性时调用；回调里加流动性，检查两边花费上限，结算
+
+安全边界：`owner` = 部署者 = Keeper EOA，入口有 `only owner`；只暴露这两个函数，没有通用路径、任意回调或外部 router / Permit2 依赖；`recoverTokens` 供 owner 找回误转的代币。部署脚本由 Keeper 私钥执行，owner 天然是 Keeper，不需要 `transferOwnership`。`deploy-v4-liquidity-router.ts` 幂等：读 `deploy/contracts.json` 的 `v4LiquidityRouter`，链上有 bytecode 就跳过；`deploy-v4-swap-router.ts` 目前没有幂等检查。
