@@ -85,6 +85,8 @@ func TestRunReturnsSubmitLoopAsyncError(t *testing.T) {
 		store:      store,
 		rpc:        rpcClient,
 		ws:         wsClient,
+		cache:      seededCache(t),
+		stream:     binance.NewStream("ws://127.0.0.1:1", binance.NewPriceCache()),
 		submitLoop: submitLoop,
 		privateKey: privateKey,
 	}
@@ -391,11 +393,6 @@ func TestCheckStartupV4LiquidityWiring(t *testing.T) {
 // spam anonymous, so after a streak of failed V4 quotes processBlock must
 // re-read liquidity once and name zero liquidity with pool address and pair.
 func TestProcessBlockRechecksV4LiquidityAfterQuoteFailures(t *testing.T) {
-	binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"symbol":%q,"price":"100.5"}`, r.URL.Query().Get("symbol"))
-	}))
-	defer binanceSrv.Close()
-
 	store, err := db.NewStore(":memory:")
 	if err != nil {
 		t.Fatalf("create store: %v", err)
@@ -411,10 +408,10 @@ func TestProcessBlockRechecksV4LiquidityAfterQuoteFailures(t *testing.T) {
 	poolAddr := "0x00000000000000000000000000000000000000d4"
 	client := &fakeLiquidityClient{version: chain.VersionV4, liquidity: big.NewInt(0)}
 	k := &Keeper{
-		cfg:     testConfig(),
-		store:   store,
-		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
-		pools:   []PoolEntry{{Address: poolAddr, Version: chain.VersionV4, Pair: "btc_usdt", Client: client}},
+		cfg:   testConfig(),
+		store: store,
+		cache: seededCache(t),
+		pools: []PoolEntry{{Address: poolAddr, Version: chain.VersionV4, Pair: "btc_usdt", Client: client}},
 	}
 
 	var logs bytes.Buffer
@@ -534,11 +531,6 @@ func (c *cpPoolClient) GetReserves(_ context.Context, _ common.Address) (*chain.
 // search find a drain-size sell; this Keeper has no submit loop, so that
 // regression fails this test loudly (nil submitLoop) instead of draining.
 func TestProcessBlockDepthCapBlocksUnreachableCorrection(t *testing.T) {
-	binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"symbol":%q,"price":"100.5"}`, r.URL.Query().Get("symbol"))
-	}))
-	defer binanceSrv.Close()
-
 	store, err := db.NewStore(":memory:")
 	if err != nil {
 		t.Fatalf("create store: %v", err)
@@ -561,10 +553,10 @@ func TestProcessBlockDepthCapBlocksUnreachableCorrection(t *testing.T) {
 		reserveQuote: mustBig("20000000000000000000"), // priced at 200 quote per base
 	}
 	k := &Keeper{
-		cfg:     testConfig(),
-		store:   store,
-		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
-		pools:   []PoolEntry{{Address: poolAddr.Hex(), Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
+		cfg:   testConfig(),
+		store: store,
+		cache: seededCache(t),
+		pools: []PoolEntry{{Address: poolAddr.Hex(), Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
 	}
 
 	var logs bytes.Buffer
@@ -600,11 +592,6 @@ func TestProcessBlockDepthCapBlocksUnreachableCorrection(t *testing.T) {
 // unsettled, the next block must skip it before the reserve read and the
 // seconds-long search — not queue a duplicate sized against pre-swap state.
 func TestProcessBlockSkipsCorrectionWhileInFlight(t *testing.T) {
-	binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"symbol":%q,"price":"100.5"}`, r.URL.Query().Get("symbol"))
-	}))
-	defer binanceSrv.Close()
-
 	store, err := db.NewStore(":memory:")
 	if err != nil {
 		t.Fatalf("create store: %v", err)
@@ -637,7 +624,7 @@ func TestProcessBlockSkipsCorrectionWhileInFlight(t *testing.T) {
 	k := &Keeper{
 		cfg:        testConfig(),
 		store:      store,
-		binance:    binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
+		cache:      seededCache(t),
 		submitLoop: submitLoop,
 		pools:      []PoolEntry{{Address: poolAddr.Hex(), Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
 	}
@@ -680,6 +667,17 @@ func countingBinanceServer(t *testing.T, hits *int) *httptest.Server {
 	return srv
 }
 
+// seededCache returns a fresh PriceCache holding the flat 100.5 reference
+// that countingBinanceServer used to serve over REST.
+func seededCache(t *testing.T) *binance.PriceCache {
+	t.Helper()
+	c := binance.NewPriceCache()
+	for _, s := range []string{"BTCUSDT", "ETHUSDT", "ETHBTC"} {
+		c.Set(s, 100.5)
+	}
+	return c
+}
+
 // newAtReferenceClient returns a cpPoolClient priced exactly at the counting
 // server's 100.5 reference, so deviation is 0% and no correction path runs.
 func newAtReferenceClient(version chain.PoolVersion, base, quote common.Address) *cpPoolClient {
@@ -715,13 +713,18 @@ func TestProcessBlockQuietBlockSkipsAllWork(t *testing.T) {
 	quote := common.HexToAddress("0x00000000000000000000000000000000000000c2")
 	client := newAtReferenceClient(chain.VersionV3, base, quote)
 	cfg := testConfig()
+	cfg.BinanceAPIURL = binanceSrv.URL
 	cfg.CheckIntervalBlocks = 2
 	k := &Keeper{
-		cfg:     cfg,
-		store:   store,
-		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
-		pools:   []PoolEntry{{Address: "0x00000000000000000000000000000000000000d3", Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
+		cfg:   cfg,
+		store: store,
+		cache: seededCache(t),
+		pools: []PoolEntry{{Address: "0x00000000000000000000000000000000000000d3", Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
 	}
+
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
 
 	// Blocks 1 and 3 are quiet (counter at 1 of 2); blocks 2 and 4 are due.
 	for block := uint64(1); block <= 4; block++ {
@@ -730,9 +733,9 @@ func TestProcessBlockQuietBlockSkipsAllWork(t *testing.T) {
 		}
 	}
 
-	wantHits, wantPriceCalls, wantSnapshots := 2*3, 2, 2 // 2 due blocks × (3 symbols, 1 price query, 1 snapshot)
+	wantHits, wantPriceCalls, wantSnapshots := 0, 2, 2 // 2 due blocks × (0 REST calls, 1 price query, 1 snapshot)
 	if binanceHits != wantHits {
-		t.Errorf("binance hits = %d, want %d (3 symbols on each of the 2 due blocks only)", binanceHits, wantHits)
+		t.Errorf("binance REST hits = %d, want %d (prices come from the stream cache)", binanceHits, wantHits)
 	}
 	if client.priceCalls != wantPriceCalls {
 		t.Errorf("pool price queries = %d, want %d (only on due blocks)", client.priceCalls, wantPriceCalls)
@@ -751,15 +754,78 @@ func TestProcessBlockQuietBlockSkipsAllWork(t *testing.T) {
 			}
 		}
 	}
+	logged := logs.String()
+	if !strings.Contains(logged, "binance stream price") || !strings.Contains(logged, "stream=btcusdt@miniTicker") {
+		t.Errorf("processBlock log should show stream-sourced prices, got:\n%s", logged)
+	}
+	if strings.Contains(logged, "binance price: BTCUSDT=") {
+		t.Errorf("processBlock log still shows the old REST price line, got:\n%s", logged)
+	}
+}
+
+// TestProcessBlockSkipsStaleStreamCache pins the cold/stale cache rule: when
+// the Binance stream has not delivered a fresh price for all three symbols,
+// the due block is skipped with a WARN — no pool price query, no snapshot,
+// no correction, no REST fallback.
+func TestProcessBlockSkipsStaleStreamCache(t *testing.T) {
+	binanceHits := 0
+	binanceSrv := countingBinanceServer(t, &binanceHits)
+
+	store, err := db.NewStore(":memory:")
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer store.Close()
+
+	scanner, err := events.NewScanner(newBalanceRPCClient(t, big.NewInt(1e18)), store, nil)
+	if err != nil {
+		t.Fatalf("create scanner: %v", err)
+	}
+
+	base := common.HexToAddress("0x00000000000000000000000000000000000000b1")
+	quote := common.HexToAddress("0x00000000000000000000000000000000000000c2")
+	client := newAtReferenceClient(chain.VersionV3, base, quote)
+	cfg := testConfig()
+	cfg.BinanceAPIURL = binanceSrv.URL
+	k := &Keeper{
+		cfg:   cfg,
+		store: store,
+		cache: binance.NewPriceCache(), // cold: no stream sample yet
+		pools: []PoolEntry{{Address: "0x00000000000000000000000000000000000000d3", Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
+	}
+
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+
+	if err := k.processBlock(context.Background(), 1, scanner); err != nil {
+		t.Fatalf("processBlock() error = %v, want nil (stale tick skipped)", err)
+	}
+
+	logged := logs.String()
+	t.Logf("processBlock log:\n%s", logged)
+	if !strings.Contains(logged, "cold/stale") || !strings.Contains(logged, "skipping tick") {
+		t.Errorf("processBlock log should contain cold/stale skip warning, got:\n%s", logged)
+	}
+	if client.priceCalls != 0 {
+		t.Errorf("pool price queries = %d, want 0 (stale tick must skip before pool queries)", client.priceCalls)
+	}
+	rows, err := store.QueryPriceHistory("", "", 10)
+	if err != nil {
+		t.Fatalf("query price history: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("snapshot rows = %d, want 0", len(rows))
+	}
+	if binanceHits != 0 {
+		t.Errorf("binance REST hits = %d, want 0 (no REST fallback)", binanceHits)
+	}
 }
 
 // TestProcessBlockPerPoolIntervalOverride pins the issue-#53 per-pool
 // counters: v4_eth_usdt overridden to 1 checks every block while v3_btc_usdt
 // on the global 2-block interval checks every second block — independently.
 func TestProcessBlockPerPoolIntervalOverride(t *testing.T) {
-	binanceHits := 0
-	binanceSrv := countingBinanceServer(t, &binanceHits)
-
 	store, err := db.NewStore(":memory:")
 	if err != nil {
 		t.Fatalf("create store: %v", err)
@@ -780,9 +846,9 @@ func TestProcessBlockPerPoolIntervalOverride(t *testing.T) {
 	cfg.CheckIntervalBlocks = 2
 	cfg.CheckIntervalOverrides = map[string]int{"v4_eth_usdt": 1}
 	k := &Keeper{
-		cfg:     cfg,
-		store:   store,
-		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
+		cfg:   cfg,
+		store: store,
+		cache: seededCache(t),
 		pools: []PoolEntry{
 			{Address: "0x00000000000000000000000000000000000000d3", Version: chain.VersionV3, Pair: "btc_usdt", BaseToken: btc, QuoteToken: usdt, Client: btcClient},
 			{Address: "0x00000000000000000000000000000000000000d4", Version: chain.VersionV4, Pair: "eth_usdt", BaseToken: eth, QuoteToken: usdt, Client: ethClient},
@@ -911,12 +977,13 @@ func TestProcessBlockV2ScanBackfillsSkippedBlocks(t *testing.T) {
 	quote := common.HexToAddress("0x00000000000000000000000000000000000000c2")
 	client := newAtReferenceClient(chain.VersionV2, base, quote)
 	cfg := testConfig()
+	cfg.BinanceAPIURL = binanceSrv.URL
 	cfg.CheckIntervalBlocks = 2
 	k := &Keeper{
-		cfg:     cfg,
-		store:   store,
-		binance: binance.NewClient(binance.WithBaseURL(binanceSrv.URL)),
-		pools:   []PoolEntry{{Address: poolAddr.Hex(), Version: chain.VersionV2, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
+		cfg:   cfg,
+		store: store,
+		cache: seededCache(t),
+		pools: []PoolEntry{{Address: poolAddr.Hex(), Version: chain.VersionV2, Pair: "btc_usdt", BaseToken: base, QuoteToken: quote, Client: client}},
 	}
 
 	// Blocks 100 and 102 are quiet; 101 and 103 are due. Every one of the
@@ -944,8 +1011,8 @@ func TestProcessBlockV2ScanBackfillsSkippedBlocks(t *testing.T) {
 	if client.priceCalls != 2 {
 		t.Errorf("v2 price queries = %d, want 2 (interval 2 → due blocks 101 and 103 only)", client.priceCalls)
 	}
-	if binanceHits != 2*3 {
-		t.Errorf("binance hits = %d, want %d (3 symbols on each of the 2 due blocks)", binanceHits, 2*3)
+	if binanceHits != 0 {
+		t.Errorf("binance REST hits = %d, want 0 (prices come from the stream cache)", binanceHits)
 	}
 }
 
@@ -1083,6 +1150,58 @@ func newHeadsWSServer(t *testing.T) (string, func(uint64), <-chan struct{}) {
 	return wsURL, pushHead, subscribed
 }
 
+// miniTickerEvent wraps a documented 24hrMiniTicker payload in a combined
+// stream event, matching what Binance sends on /stream?streams=.
+func miniTickerEvent(stream, symbol, closePrice string) string {
+	return fmt.Sprintf(`{"stream":%q,"data":{"e":"24hrMiniTicker","E":1672515782136,"s":%q,"c":%q,"o":"0.0010","h":"0.0025","l":"0.0010","v":"10000","q":"18"}}`,
+		stream, symbol, closePrice)
+}
+
+// newMiniTickerWSServer runs a WebSocket server that pushes the three
+// wrapped miniTicker events every 100ms so the keeper's PriceCache stays
+// fresh across both runKeeper phases. It returns the ws:// base URL expected
+// by config.BinanceWSURL and a channel signalled after each connection's
+// first round of events is written.
+func newMiniTickerWSServer(t *testing.T) (string, <-chan struct{}) {
+	t.Helper()
+
+	ready := make(chan struct{}, 16)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		sentFirst := false
+		for {
+			for _, msg := range []string{
+				miniTickerEvent("btcusdt@miniTicker", "BTCUSDT", "100.5"),
+				miniTickerEvent("ethusdt@miniTicker", "ETHUSDT", "100.5"),
+				miniTickerEvent("ethbtc@miniTicker", "ETHBTC", "100.5"),
+			} {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
+					return
+				}
+			}
+			if !sentFirst {
+				sentFirst = true
+				ready <- struct{}{}
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}))
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	return "ws" + strings.TrimPrefix(srv.URL, "http"), ready
+}
+
 // TestRunV2ScanBackfillEndToEnd drives the whole keeper end to end — fake
 // WebSocket newHeads into Keeper.Run, per-pool check intervals, the V2
 // catch-up scan, SQLite persistence — against a fake RPC that puts Swap
@@ -1119,12 +1238,14 @@ func TestRunV2ScanBackfillEndToEnd(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "keeper.db")
 
 	wsURL, pushHead, subscribed := newHeadsWSServer(t)
+	miniTickerURL, miniTickerReady := newMiniTickerWSServer(t)
 
 	btc := common.HexToAddress("0x00000000000000000000000000000000000000b1")
 	usdt := common.HexToAddress("0x00000000000000000000000000000000000000c2")
 	newCfg := func() *config.Config {
 		cfg := testConfig()
 		cfg.BinanceAPIURL = binanceSrv.URL
+		cfg.BinanceWSURL = miniTickerURL
 		cfg.CheckIntervalBlocks = 2
 		cfg.CheckIntervalOverrides = map[string]int{"v2_btc_usdt": 4}
 		cfg.UniswapV2.Pools = map[string]string{"btc_usdt": v2Pool.Hex()}
@@ -1185,6 +1306,13 @@ func TestRunV2ScanBackfillEndToEnd(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("websocket subscriber never connected")
 		}
+		select {
+		case <-miniTickerReady:
+		case <-time.After(5 * time.Second):
+			t.Fatal("binance miniTicker stream never connected")
+		}
+		// Let the first three ticker frames reach the cache before heads fly.
+		time.Sleep(20 * time.Millisecond)
 
 		for bn := from; bn <= to; bn++ {
 			pushHead(bn)
@@ -1263,9 +1391,9 @@ func TestRunV2ScanBackfillEndToEnd(t *testing.T) {
 	runKeeper(110, 119)
 	assertSwapCoverage(100, 117, " (after restart: full coverage incl. blocks 108-109)")
 
-	// Quiet-block economics still hold across the two phases: 5 processed
-	// blocks in phase 1 + 5 in phase 2, 3 Binance symbols each.
-	if binanceHits != 10*3 {
-		t.Errorf("binance hits = %d, want %d (3 symbols on each of the 10 processed blocks)", binanceHits, 10*3)
+	// Quiet-block economics still hold across the two phases: prices come
+	// from the stream cache, so the REST counting server sees zero hits.
+	if binanceHits != 0 {
+		t.Errorf("binance REST hits = %d, want 0 (prices come from the stream cache)", binanceHits)
 	}
 }

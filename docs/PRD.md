@@ -31,7 +31,7 @@
 9. 作为系统运维者，我想要价格同步机器人每 N 区块（可配置，默认 2）检查一次 V4 ETH-Beta/USDT-Beta 池子价格与 Binance ETH/USDT 价格的偏差
 10. 作为系统运维者，我想要当偏差超过±1%时价格同步机器人自动执行价格修正 swap，否则只检查不行动
 11. 作为系统运维者，我想要 ETH-Beta/BTC-Beta 的价格通过间接机制自然维持（ETH/USDT ÷ BTC/USDT），不需要单独的策略
-12. 作为系统运维者，我想要价格同步机器人使用 Binance REST API（非 WebSocket）获取实时价格
+12. 作为系统运维者，我想要价格同步机器人通过 Binance WebSocket Streams（miniTicker 实时流）获取价格，避免 REST 限流/封禁
 13. 作为系统运维者，我想要价格同步机器人在部署时获得初始代币作为修正操作的本金
 
 ### 人为干扰防御
@@ -85,7 +85,7 @@
   5. 分配代币给 Keeper 和测试方
 
 **M3. 价格监控引擎**（深模块）
-- 输入：Binance REST API 实时价格 + Uniswap 链上价格
+- 输入：Binance WebSocket miniTicker 实时价格（内存缓存） + Uniswap 链上价格
 - 输出：偏差判定（是否超±1%阈值）
 - 每 N 区块检查一次（可配置，默认 2）
 - 职责：仅判断是否需要行动，不执行交易
@@ -134,7 +134,7 @@
 - **价格走势**：前端通过 ethers.js 直连链上读取 Swap 事件实时聚合
 - **用户持仓/交易历史**：从 Keeper HTTP API 读取（SQLite 后端）
 - **Keeper 状态**：从 Keeper HTTP API 读取
-- **Binance 价格**：Keeper 通过 REST API 每 N 区块轮询（可配置，默认 2；仅在有池到期检查的区块拉取）
+- **Binance 价格**：Keeper 通过单条 Binance WebSocket miniTicker 流实时推送并缓存于内存（无稳定态 REST 价格调用）
 
 ### LP 销毁决策
 
@@ -194,7 +194,6 @@
 
 ## Out of Scope
 
-- WebSocket 连接 Binance（仅用 REST API）
 - 自定义 V4 Hook
 - V2 池子的价格同步
 - 完整蜡烛图（K线）
